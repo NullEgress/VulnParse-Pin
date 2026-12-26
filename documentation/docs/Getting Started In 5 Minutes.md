@@ -1,6 +1,6 @@
 # Getting Started In 5 Minutes
 
-This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready Decision Defense Dossier, an Executive Client Roadmap, an interactive Remediation Simulator, a browser or terminal workbench, and a verified `RunManifest` in VulnParse-Pin **v2.2.0** (`Apache-2.0`).
+This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready Decision Defense Dossier, an Executive Client Roadmap, an interactive Remediation Simulator, a browser or terminal workbench, and a verified `RunManifest` in VulnParse-Pin **v2.2.1** (`Apache-2.0`).
 
 > [!TIP]
 > **Pick Your 5-Minute Role Profile:** Want a tailored copy-paste workflow for your exact job function? Jump straight to:
@@ -45,7 +45,7 @@ See [Installation](Installation.md) for environment variables, virtual environme
 
 ## 2) Run the 2-Second Offline Demo (`vpp demo`)
 
-Experience the full v2.2.0 pipeline 100% offline using the bundled multi-scanner demo pack (Nessus XML + Trivy SARIF + Nuclei JSONL + Semgrep SARIF + Nmap XML + `assets.yaml` + `decisions.yaml` + miniature threat-intel snapshot):
+Experience the full v2.2.1 pipeline 100% offline using the bundled multi-scanner demo pack (Nessus XML + Trivy SARIF + Nuclei JSONL + Semgrep SARIF + Nmap XML + `assets.yaml` + `decisions.yaml` + miniature threat-intel snapshot):
 
 ```bash
 # Opens the Textual terminal UI (if [ui] is installed)

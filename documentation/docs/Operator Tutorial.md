@@ -1,6 +1,6 @@
 # VulnParse-Pin (`vpp`) Operator Tutorial
 
-> **Audience & Scope:** An end-to-end engineering walkthrough of **VulnParse-Pin `v2.2.0` (`Apache-2.0`)**—from the 60-second offline demo to multi-scanner & OCSF cloud canonicalization, 5-tier `assets.yaml`/`assets.d/` matching & `vpp assets` CMDB automation, VEX (`--vex`) + VulnCheck KEV++/ENISA EUVD enrichment, dual-track `Scoring@3.0` + `BOD 26-04` SSVC triage, `Remediation@1.0` simulation & `RemediationHandoff@1.0` closed-loop verification, browser (`vpp gui`) and terminal (`vpp ui`) investigation, GitOps `decisions.d/` drift gates (`vpp diff --re-enrich --verify-handoff`), Decision Defense Dossiers, read-only `vpp verify`, and air-gapped / `--read-only` container operations.
+> **Audience & Scope:** An end-to-end engineering walkthrough of **VulnParse-Pin `v2.2.1` (`Apache-2.0`)**—from the 60-second offline demo to multi-scanner & OCSF cloud canonicalization, 5-tier `assets.yaml`/`assets.d/` matching & `vpp assets` CMDB automation, VEX (`--vex`) + VulnCheck KEV++/ENISA EUVD enrichment, dual-track `Scoring@3.0` + `BOD 26-04` SSVC triage, `Remediation@1.0` simulation & `RemediationHandoff@1.0` closed-loop verification, browser (`vpp gui`) and terminal (`vpp ui`) investigation, GitOps `decisions.d/` drift gates (`vpp diff --re-enrich --verify-handoff`), Decision Defense Dossiers, read-only `vpp verify`, and air-gapped / `--read-only` container operations.
 >
 > Looking for a 60-second quickstart checklist first? Start with [Getting Started In 5 Minutes](Getting%20Started%20In%205%20Minutes.md), then come back here for the deeper mental model and hands-on labs.
 
@@ -292,7 +292,7 @@ If `CVE-2024-3094` enters CISA KEV or crosses `epss > 0.02` in your refreshed ca
   ```bash
   docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
     --tmpfs /tmp:rw,noexec,nosuid -v "$PWD:/work" -v "vpp-cache:/cache" \
-    ghcr.io/nullegress/vulnparse-pin:2.2.0 demo --no-ui --output-dir /work/vpp_demo_output
+    ghcr.io/nullegress/vulnparse-pin:2.2.1 demo --no-ui --output-dir /work/vpp_demo_output
   ```
   See [Deployment Options](Deployment%20Options.md) for `vpp gui` deployment, `VPP_DUCKDB_MEMORY_LIMIT` / `VPP_DUCKDB_THREADS` resource tuning, Docker Compose stacks, Kubernetes `CronJob` drift gates, and hardened `systemd` units.
 

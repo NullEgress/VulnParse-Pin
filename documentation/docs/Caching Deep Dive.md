@@ -1,6 +1,6 @@
 # Caching Deep Dive
 
-This page describes how VulnParse-Pin **v2.2.0** caches threat-intelligence feeds across 6 signed `0o600` SQLite indexes, enforces fail-closed HMAC integrity and anti-downgrade rules, bounds remote HTTPS downloads and offline `.zip` archives, and supports read-only health inspection via `vpp intel status`.
+This page describes how VulnParse-Pin **v2.2.1** caches threat-intelligence feeds across 6 signed `0o600` SQLite indexes, enforces fail-closed HMAC integrity and anti-downgrade rules, bounds remote HTTPS downloads and offline `.zip` archives, and supports read-only health inspection via `vpp intel status`.
 
 ## Scope
 

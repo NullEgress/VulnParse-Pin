@@ -1,6 +1,6 @@
 # ScanResult, DuckDB, and Context Schemas
 
-VulnParse-Pin **v2.2.0** (`Apache-2.0`) persists every scan run in a **17-table DuckDB workspace (`.vpp.db`)** and validates JSON exports, asset inventories, triage decisions, remediation handoffs, BOD 26-04 triage playbooks/evidence manifests, and manifests with **JSON Schema Draft 2020-12** contracts under `src/vulnparse_pin/core/schemas/`.
+VulnParse-Pin **v2.2.1** (`Apache-2.0`) persists every scan run in a **17-table DuckDB workspace (`.vpp.db`)** and validates JSON exports, asset inventories, triage decisions, remediation handoffs, BOD 26-04 triage playbooks/evidence manifests, and manifests with **JSON Schema Draft 2020-12** contracts under `src/vulnparse_pin/core/schemas/`.
 
 > [!NOTE]
 > This page documents `vpp`'s **output** `ScanResult` JSON schema, DuckDB workspace tables, and context/handoff contracts (`assets.yaml`/`assets.d/`, `decisions.yaml`/`decisions.d/`, `RemediationHandoff@1.0`). For supported **input** scanner formats, XML tags, OCSF events, VEX inputs, and CSV columns accepted by `vpp scan`, see [Input Scan Schemas](Input_Scan_Schemas.md).

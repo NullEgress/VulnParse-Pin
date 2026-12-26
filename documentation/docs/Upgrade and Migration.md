@@ -1,6 +1,34 @@
 # Upgrade and Migration
 
-This guide explains how to upgrade to **v2.2.0** from **`v2.1.2`**, **`v2.1.1`**, **`v2.1.0`**, or **`v2.0.x`** (and covers migrating older **`v1.2.x`** or `v1.0.x` setups).
+This guide explains how to upgrade to **v2.2.1** from **`v2.2.0`**, **`v2.1.2`**, **`v2.1.1`**, **`v2.1.0`**, or **`v2.0.x`** (and covers migrating older **`v1.2.x`** or `v1.0.x` setups).
+
+---
+
+## Upgrading from v2.2.0 to v2.2.1
+
+`v2.2.1` is a drop-in, backward-compatible patch release focused on day-2 workspace ergonomics, clearer recovery diagnostics, and repository coordinate updates. Existing `.vpp.db` workspaces, CLI scripts, `config.yaml`, `assets.yaml`/`assets.d/`, and `decisions.yaml`/`decisions.d/` files continue to work without changes.
+
+### What Is New in v2.2.1
+
+1. **Zero DuckDB Schema Changes:** `.vpp.db` remains at **17 tables** with no database migration required.
+2. **Optional Workspace Defaults (`vpp init` & `vpp.toml`):** Run `vpp init` to create an optional `vpp.toml` file storing non-privileged project defaults (strictly allowing `Explicit CLI > vpp.toml > Built-in Default` precedence), and inspect effective settings with `vpp config show`. Existing workflows do not need `vpp.toml`.
+3. **Guided Workflows & Clearer Diagnostics:** Adds an interactive `vpp defer` terminal wizard (printing a copy-pasteable CLI command while exiting `2` immediately in non-TTY CI), feed `Age`, `Freshness`, `Integrity`, and `Next Steps` guidance in `vpp intel status`, structured `VPP_*` recovery hints for blocked actions, a grouped three-tier `vpp --help`, and `vpp gui` mode/workspace headers, inline glossary tooltips, and a `409 Conflict` reload banner.
+4. **Canonical Repository & Container Coordinates:** Source repository, release assets, and package metadata now point to `https://github.com/NullEgress/VulnParse-Pin` (`ghcr.io/nullegress/vulnparse-pin:2.2.1`, MCP Registry `io.github.NullEgress/vulnparse-pin`, and Glama `NullEgress/VulnParse-Pin`).
+5. **Zero New Runtime Dependencies:** Core runtime dependencies in `pyproject.toml` are unchanged; `[ui]` (`textual`) remains optional.
+
+### Quick `v2.2.0 -> v2.2.1` Upgrade Steps
+
+```bash
+# PyPI / pipx / uv
+pip install --upgrade vulnparse-pin
+# or: pipx upgrade vulnparse-pin
+
+# Verify version and run the offline smoke test
+vpp --version
+vpp demo --no-ui
+```
+
+*(Native Linux users can run `sudo apt-get update && sudo apt-get install --only-upgrade vulnparse-pin` or `sudo dnf upgrade vulnparse-pin`. Container deployments should update image tags to `ghcr.io/nullegress/vulnparse-pin:2.2.1`.)*
 
 ---
 

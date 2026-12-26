@@ -2,7 +2,7 @@
 
 Welcome to the VulnParse-Pin documentation index! This page serves as a comprehensive guide to all the documentation available for VulnParse-Pin, organized into sections for easy navigation. Whether you're new to VulnParse-Pin or looking to deepen your understanding, you'll find resources here to help you get started and explore the technical details.
 
-## What's Proven & New in v2.2.0
+## What's Proven & New in v2.2.1
 
 - **Proven Accuracy, Per-Scanner & 1M-Scale Validation:** Explore the offline-reproducible 4-layer validation campaign (`46.03%` alert-volume reduction vs. `CVSS >= 7.0`, `1.0` dedup F1 with `0` false merges, `7,687.66–37,983.69` findings/s across 11 parser streams, `88.70%` 9-format fusion compression, `3,841.06–7,899.12` records/s across 11 CMDB compilers, and `1,000,000`-finding full-lifecycle scale on 32 GB Linux) in [Accuracy and Validation Benchmarks](Accuracy%20and%20Validation%20Benchmarks.md) and the sanitized public reports under [`examples/v22-accuracy-and-scale-reports/`](https://github.com/NullEgress/VulnParse-Pin/tree/main/examples/v22-accuracy-and-scale-reports).
 - **Automated CISA BOD 26-04 "3-Day Tier" Forensic Triage (`vpp triage`):** Route 3-day vulnerabilities across `7` shipped CISA 6-step YAML playbooks (`triage_archetype_v1_core` ML router + zero-interpolation PowerShell/POSIX collectors + vendor DFIR guides), seal HMAC-verified `TriageEvidenceManifest@1.0` bundles, and enforce DB-backed `forensic_evidence` deferral gates. Start with the [BOD 26-04 Forensic Triage Tutorial](BOD%2026-04%20Forensic%20Triage%20Tutorial.md) or inspect the [Forensic Triage Technical Deep Dive](Forensic%20Triage%20Technical%20Deep%20Dive.md).

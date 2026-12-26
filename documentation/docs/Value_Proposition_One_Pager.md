@@ -9,7 +9,7 @@
 - Manual `assets.yaml` rules drift behind cloud and network changes, and `60-day` deferrals go stale silently when a CVE enters KEV, EPSS spikes, or an asset becomes internet-facing.
 - Autonomous coding agents, clients, and auditors demand deterministic, read-only-verified proof—not raw spreadsheets.
 
-## The Solution: VulnParse-Pin v2.2.0 (`Apache-2.0`)
+## The Solution: VulnParse-Pin v2.2.1 (`Apache-2.0`)
 
 **Offline-first vulnerability triage, automated BOD 26-04 3-day forensic collection, closed-loop handoff verification, native VEX & OCSF cloud correlation, zero-server GitOps, and audit defense backed by a 17-table DuckDB workspace (`.vpp.db`):**
 

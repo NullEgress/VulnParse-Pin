@@ -1,6 +1,6 @@
 # Workflow Examples
 
-This guide provides plain-English, end-to-end recipes for **VulnParse-Pin v2.2.0 (`vpp`)** across all six operational workflows—from a 60-second solo triage demo to scoped AI coding agents, VEX-enforced CI gates, zero-server GitOps teams, Cloud OCSF + 11-source CMDB pipelines, and federal/air-gapped enclaves.
+This guide provides plain-English, end-to-end recipes for **VulnParse-Pin v2.2.1 (`vpp`)** across all six operational workflows—from a 60-second solo triage demo to scoped AI coding agents, VEX-enforced CI gates, zero-server GitOps teams, Cloud OCSF + 11-source CMDB pipelines, and federal/air-gapped enclaves.
 
 All 16 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`, `init`, `config`) pair directly with the runnable configs, CI templates, and shell scripts in [`examples/`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/README.md).
 

@@ -1,6 +1,6 @@
 # Architecture
 
-VulnParse-Pin (`vpp`) **v2.2.0** (`Apache-2.0`) is organized as a DuckDB-backed, streaming vulnerability intelligence and decision-support pipeline with strict seam boundaries between ingestion, persistence, enrichment, offline ML, derived passes, scan-over-scan diffing, closed-loop remediation handoff, counterfactual simulation, agentic/browser workbenches, and artifact rendering:
+VulnParse-Pin (`vpp`) **v2.2.1** (`Apache-2.0`) is organized as a DuckDB-backed, streaming vulnerability intelligence and decision-support pipeline with strict seam boundaries between ingestion, persistence, enrichment, offline ML, derived passes, scan-over-scan diffing, closed-loop remediation handoff, counterfactual simulation, agentic/browser workbenches, and artifact rendering:
 
 ```text
 Inputs (XML / SARIF / OCSF / JSONL / CSV / Nmap / VEX) + CMDB/Cloud Exports (vpp assets)
@@ -68,7 +68,7 @@ Inputs (XML / SARIF / OCSF / JSONL / CSV / Nmap / VEX) + CMDB/Cloud Exports (vpp
 
 ## DuckDB workspace model (`.vpp.db`)
 
-In **v2.2.0**, `.vpp.db` is the primary **17-table** workspace store across `scan`, `demo`, `diff`, `ui`, `gui`, `export`, `defer`, `ml`, `mcp`, `simulate`, `assets`, and `triage`:
+In **v2.2.1**, `.vpp.db` is the primary **17-table** workspace store across `scan`, `demo`, `diff`, `ui`, `gui`, `export`, `defer`, `ml`, `mcp`, `simulate`, `assets`, and `triage`:
 
 | Table | Purpose |
 | --- | --- |
@@ -92,7 +92,7 @@ In **v2.2.0**, `.vpp.db` is the primary **17-table** workspace store across `sca
 
 ## Legacy v1.x in-memory compatibility path
 
-Legacy `ScanResult` / `Asset` / `Finding` dataclasses (`src/vulnparse_pin/core/classes/dataclass.py`) and the in-memory `PassRunner` sequence (`NmapAdapterPass` -> `Scoring@2.0` -> `AttackCapabilityInferencePass` -> `TopN@1.0` -> `Summary@1.0`) remain available for unit tests and legacy `ScanResult` serialization callers, while all v2.2.0 CLI subcommands execute on the DuckDB pipeline.
+Legacy `ScanResult` / `Asset` / `Finding` dataclasses (`src/vulnparse_pin/core/classes/dataclass.py`) and the in-memory `PassRunner` sequence (`NmapAdapterPass` -> `Scoring@2.0` -> `AttackCapabilityInferencePass` -> `TopN@1.0` -> `Summary@1.0`) remain available for unit tests and legacy `ScanResult` serialization callers, while all v2.2.1 CLI subcommands execute on the DuckDB pipeline.
 
 ## Architectural invariants
 

@@ -1,4 +1,4 @@
-# Charm VHS capture script for VulnParse-Pin v2.2.0 offline MCP agent, closed-loop handoff & GUI launch demo
+# Charm VHS capture script for VulnParse-Pin v2.2.1 offline MCP agent, closed-loop handoff & GUI launch demo
 # Run standalone terminal capture from repo root: vhs documentation/demo/vpp-demo.tape
 # Produces: documentation/img/vpp-demo.gif (combined with live 1280x720 vpp gui walkthrough in release capture)
 

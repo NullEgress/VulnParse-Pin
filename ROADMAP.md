@@ -2,7 +2,7 @@
 
 This document tracks shipped milestones and upcoming work for VulnParse-Pin (`vpp`).
 
-## Current Release: v2.2.0 (Apache-2.0 — Closed-Loop Remediation Handoffs, Automated BOD 26-04 Forensic Triage, Zero-Server GitOps, OCSF Cloud, Native VEX, Extended Intel, CMDB Adapters & Proven Accuracy Campaign)
+## Current Release: v2.2.1 (Apache-2.0 — Day-2 Ergonomics, Workspace Config, Guided Write Flows, Actionable Diagnostics, Closed-Loop Remediation Handoffs, Automated BOD 26-04 Forensic Triage, Zero-Server GitOps, OCSF Cloud, Native VEX & Extended Intel)
 
 **Status**: Shipped (Expands `.vpp.db` to **17 tables** with `remediation_handoffs`, `vex_statements`, and `triage_runs`, expands the CLI to **14 subcommands** with `vpp triage`, advances `vpp mcp` to **13 tools** (`8` read-only + `5` write-gated across `6` scopes), ships a 4-layer accuracy campaign + 1,000,000-finding lifecycle scale hardening, Automated CISA BOD 26-04 3-day forensic triage, OCSF cloud ingestion, native VEX governance, VulnCheck KEV++ / ENISA EUVD overlays, enterprise CMDB compilers, and zero-server GitOps overlays)
 

@@ -1,6 +1,6 @@
 # CVSS vs VulnParse-Pin: Technical Scoring Comparison
 
-**Objective:** Compare static CVSS-only vulnerability triage against VulnParse-Pin **v2.2.0** (`Apache-2.0`) dual-track scoring (`Scoring@3.0` + bounded VulnCheck KEV++ / ENISA EUVD overlays), Attack Capability Inference (`ACI@2.0` + optional offline `ACIModel` uplift), CISA BOD 26-04 SSVC triage & fail-closed VEX governance (`Triage@2.0`), and cross-run drift/handoff verification (`DiffEngine`).
+**Objective:** Compare static CVSS-only vulnerability triage against VulnParse-Pin **v2.2.1** (`Apache-2.0`) dual-track scoring (`Scoring@3.0` + bounded VulnCheck KEV++ / ENISA EUVD overlays), Attack Capability Inference (`ACI@2.0` + optional offline `ACIModel` uplift), CISA BOD 26-04 SSVC triage & fail-closed VEX governance (`Triage@2.0`), and cross-run drift/handoff verification (`DiffEngine`).
 
 ---
 
@@ -13,17 +13,17 @@ CVSS base scores measure **technical severity at disclosure** assuming theoretic
 3. **Whether a finding is CVE-backed or an exposure/SAST weakness** (Nuclei default-logins/misconfigs, Semgrep/CodeQL SAST rules, uncredentialed banners).
 4. **Whether a 60-day deferral or baseline assumption became stale** between scans (KEV addition, EPSS spike, or exposure flip).
 
-VulnParse-Pin **v2.2.0** computes exact **CVSS v2.0, v3.0, v3.1, and v4.0** base scores using a clean-room stdlib-only Apache-2.0 engine (`src/vulnparse_pin/utils/cvss_utils.py`, zero LGPL `cvss` dependency), resolves authoritative provenance (`NVD > CNA > GHSA > OSV > Scanner-Supplied > Missing`), and feeds CVSS into a multi-signal decision pipeline rather than treating CVSS as the final priority.
+VulnParse-Pin **v2.2.1** computes exact **CVSS v2.0, v3.0, v3.1, and v4.0** base scores using a clean-room stdlib-only Apache-2.0 engine (`src/vulnparse_pin/utils/cvss_utils.py`, zero LGPL `cvss` dependency), resolves authoritative provenance (`NVD > CNA > GHSA > OSV > Scanner-Supplied > Missing`), and feeds CVSS into a multi-signal decision pipeline rather than treating CVSS as the final priority.
 
 ---
 
-## Concrete Comparison Case Studies (v2.2.0 `Scoring@3.0` + `Triage@2.0`)
+## Concrete Comparison Case Studies (v2.2.1 `Scoring@3.0` + `Triage@2.0`)
 
 ### Case Study 1: Low/Medium CVSS, Active Exploitation
 
 **Scenario:** An internet-facing edge service carries **CVE-2020-10148** (CVSS `3.7` Low / or similar Low-CVSS auth bypass) that is listed in **CISA KEV**, has a **verified public exploit**, and has **EPSS v5 = 0.89 (`99th` percentile)**.
 
-| Dimension | CVSS-Only Scanner | VulnParse-Pin v2.2.0 (`Scoring@3.0` + `Triage@2.0`) |
+| Dimension | CVSS-Only Scanner | VulnParse-Pin v2.2.1 (`Scoring@3.0` + `Triage@2.0`) |
 | --- | --- | --- |
 | Base CVSS Signal | `3.7` (**Low**) | `3.7` (NVD provenance retained as base input) |
 | EPSS v5 Piecewise | Ignored | `+4.82` pts (interpolated on `[0.50→4.2, 1.0→5.0]`) |
@@ -38,7 +38,7 @@ VulnParse-Pin **v2.2.0** computes exact **CVSS v2.0, v3.0, v3.1, and v4.0** base
 
 **Scenario:** An internal, non-internet-facing host (`internet_facing=false`, `declared_criticality=medium`) has a CVE with **CVSS `9.8`**, **CISA KEV = `false`**, **verified exploit = `false`**, and **EPSS v5 = `0.008` (`< 4%`, `~60th` percentile)**.
 
-| Dimension | CVSS-Only Scanner | VulnParse-Pin v2.2.0 (`Scoring@3.0` + `Triage@2.0`) |
+| Dimension | CVSS-Only Scanner | VulnParse-Pin v2.2.1 (`Scoring@3.0` + `Triage@2.0`) |
 | --- | --- | --- |
 | Base CVSS Signal | `9.8` (**Critical**) | `9.8` (authoritative provenance preserved) |
 | EPSS v5 Piecewise | Ignored | `+0.36` pts (`0.008 / 0.04 * 1.8`) |
@@ -61,7 +61,7 @@ CVSS-only tools struggle when findings have **no CVE** (e.g., Nuclei `default-lo
 
 ## Side-by-Side Model Comparison
 
-| Capability | Static CVSS Only | VulnParse-Pin v2.2.0 (`Scoring@3.0` + `Triage@2.0`) |
+| Capability | Static CVSS Only | VulnParse-Pin v2.2.1 (`Scoring@3.0` + `Triage@2.0`) |
 | --- | --- | --- |
 | **CVSS Versions & Engine** | Depends on scanner output; often mixed v2/v3 without provenance | Clean-room Apache-2.0 CVSS **v2.0 / v3.0 / v3.1 / v4.0** calculator; `NVD > CNA > GHSA > OSV > Scanner-Supplied > Missing` |
 | **Exploitation Likelihood** | Static base severity | **EPSS v5** monotonic piecewise breakpoints + **FIRST percentile** (`>= 90th`, `>= 95th`) + 90-day EPSS velocity (`PreKEVModel`) |
@@ -75,7 +75,7 @@ CVSS-only tools struggle when findings have **no CVE** (e.g., Nuclei `default-lo
 
 ---
 
-## v2.2.0 `Scoring@3.0` Formula Reference
+## v2.2.1 `Scoring@3.0` Formula Reference
 
 By default (`--ml-mode shadow` or `off`), the offline `ACIModel` ML overlay (`ml_uplift`) adds `0.0` points so scores remain strictly deterministic and rule-only. When you opt in with `--ml-mode active`, high-confidence offensive ML capability predictions (not flagged as negated false positives) can contribute up to `1.25` points (`ml_uplift`) before clamping to `16.0`. Under `--profile default` when `not in_kev`, **VulnCheck KEV++** (`+1.5`) and **ENISA EUVD exploited** (`+1.0`) add a bounded `extended_intel_bonus` (capped at `<= +1.5` total; strictly `0.0` under `--profile bod-26-04` and when CISA KEV is active):
 

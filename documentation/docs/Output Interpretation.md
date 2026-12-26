@@ -1,11 +1,11 @@
 # Output Interpretation
 
-This guide explains how to generate, read, and interpret all VulnParse-Pin **v2.2.0** (`Apache-2.0`) output artifacts across the 16-subcommand CLI (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`, `init`, `config`).
+This guide explains how to generate, read, and interpret all VulnParse-Pin **v2.2.1** (`Apache-2.0`) output artifacts across the 16-subcommand CLI (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`, `init`, `config`).
 
 > [!TIP]
 > **Workspace Export Defaults (`vpp.toml`):** When a workspace `vpp.toml` (created by `vpp init`) sets `default_export_format` and `output_dir`, `vpp export` uses `default_export_format` whenever `--format` is omitted and writes canonical filenames under `<output_dir>` whenever `-o` / `--output` is omitted (for example `dossier_<run_id>.html`, `roadmap_<run_id>.html`, `remediation_<run_id>.md`, `simulator_<run_id>.html`, `handoff_<run_id>.json`, `vpp_handoff_<run_id>`, `vpp_<run_id>.csv`, or `vpp_<run_id>.json`). Pass `-o -` to force stdout for text, HTML, and JSON-text formats (`dossier-md`, `dossier-html`, `roadmap-md`, `roadmap-html`, `remediation-json`, `remediation-md`, `simulator-html`, `handoff-json`). Directory/table formats (`agent-pr-bundle`, `csv`, `json`) reject `-o -` with exit code `2`.
 
-## v2.2.0 Output Artifact Types
+## v2.2.1 Output Artifact Types
 
 | Artifact | CLI Flag / Command | Purpose |
 | --- | --- | --- |

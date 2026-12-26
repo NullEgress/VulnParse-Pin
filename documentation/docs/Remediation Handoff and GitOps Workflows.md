@@ -1,6 +1,6 @@
 # Remediation Handoff and GitOps Workflows
 
-VulnParse-Pin `v2.2.0` closes the loop between vulnerability prioritization, engineering remediation, and Git-based governance—without requiring a central database server or SaaS backend.
+VulnParse-Pin `v2.2.1` closes the loop between vulnerability prioritization, engineering remediation, and Git-based governance—without requiring a central database server or SaaS backend.
 
 This guide covers two complementary workflows:
 
@@ -91,7 +91,7 @@ vpp diff --db .vpp.db --base wave1 --target wave2 \
 
 ## 2. Zero-Server GitOps Overlays (`assets.d/` & `decisions.d/`)
 
-Single monolithic `assets.yaml` and `decisions.yaml` files create Git merge conflicts when multiple teams propose asset tags or CVE deferrals at the same time. In `v2.2.0`, every `--assets` and `--decisions` flag across `vpp scan`, `vpp diff`, `vpp ui`, `vpp gui`, `vpp export`, `vpp assets`, and `vpp mcp` accepts **either a single file or a directory** (`assets.d/` / `decisions.d/`).
+Single monolithic `assets.yaml` and `decisions.yaml` files create Git merge conflicts when multiple teams propose asset tags or CVE deferrals at the same time. In `v2.2.1`, every `--assets` and `--decisions` flag across `vpp scan`, `vpp diff`, `vpp ui`, `vpp gui`, `vpp export`, `vpp assets`, and `vpp mcp` accepts **either a single file or a directory** (`assets.d/` / `decisions.d/`).
 
 ### How Overlay Directories Work
 

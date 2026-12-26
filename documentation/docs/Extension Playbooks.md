@@ -1,6 +1,6 @@
 # Extension Playbooks
 
-This guide provides step-by-step playbooks for extending VulnParse-Pin **v2.2.0** (`Apache-2.0`) while keeping streaming memory bounded, DuckDB workspaces safe across upgrades, and runtime dependencies free of copyleft packages.
+This guide provides step-by-step playbooks for extending VulnParse-Pin **v2.2.1** (`Apache-2.0`) while keeping streaming memory bounded, DuckDB workspaces safe across upgrades, and runtime dependencies free of copyleft packages.
 
 ## Playbook 1: Add a New Streaming Parser
 

@@ -1,6 +1,6 @@
 # Threat Model
 
-This threat model defines the **v2.2.0** (`Apache-2.0`) attack surfaces, trust boundaries, mitigations, and residual risks for VulnParse-Pin (`vpp`) deployments.
+This threat model defines the **v2.2.1** (`Apache-2.0`) attack surfaces, trust boundaries, mitigations, and residual risks for VulnParse-Pin (`vpp`) deployments.
 
 ## Scope
 
@@ -29,7 +29,7 @@ Out of scope:
 - **Trusted Runtime:** Local Python process, `PermFileHandler` (`0o600`/`0o700`), DuckDB `.vpp.db` workspace, per-process `X-VPP-CSRF` token, and HMAC keys (`VP_FEED_CACHE_HMAC_KEY`, `VP_SQLITE_HMAC_KEY`, `VP_WEBHOOK_HMAC_KEY`, `VP_MODEL_HMAC_KEY`, `VP_HANDOFF_HMAC_KEY`, `VP_TRIAGE_HMAC_KEY`).
 - **Output Sinks:** Analyst browsers (HTML Dossiers/Roadmaps, `vpp gui`, standalone `simulator-html`), SEP-1865 MCP host iframes (`ui://vpp/workbench.html`), MCP tool responses (framed by `prompt_sanitization.py`), Markdown renderers (GitHub/GitLab PR comments, `PR_BRIEF.md`), spreadsheet tools (CSV), `RemediationHandoff@1.0` consumers, and HTTPS webhook receivers.
 
-## Primary Threat Scenarios & v2.2.0 Mitigations
+## Primary Threat Scenarios & v2.2.1 Mitigations
 
 1. **XXE, DTD Expansion, & Malformed XML / Encoding Smuggling**
    - **Mitigation:** `defusedxml` is absent; `_xml_security.py` runs `inspect_xml_prolog()` (up to 1 MiB, including BOM-less UTF-16LE/BE & UTF-32) rejecting `<!ENTITY`/`SYSTEM`/`PUBLIC`/internal subsets, and `safe_iterparse()` runs `lxml.etree.iterparse` (`resolve_entities=False`, `no_network=True`, `load_dtd=False`, `huge_tree=False`) with full-subtree `assert_no_entity_nodes()`.

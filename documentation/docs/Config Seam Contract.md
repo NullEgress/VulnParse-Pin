@@ -1,6 +1,6 @@
 # Config Seam Contract
 
-This document defines the shipped v2.2.0 configuration architecture separating file discovery/provisioning, schema & semantic validation, `v1 -> v2` projection, and typed runtime policy bundles, plus workspace inventory/decision context configs and GitOps directory overlays.
+This document defines the shipped v2.2.1 configuration architecture separating file discovery/provisioning, schema & semantic validation, `v1 -> v2` projection, and typed runtime policy bundles, plus workspace inventory/decision context configs and GitOps directory overlays.
 
 ## Objective
 

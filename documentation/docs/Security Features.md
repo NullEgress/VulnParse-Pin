@@ -1,6 +1,6 @@
 # Security Features
 
-VulnParse-Pin v2.2.0 (`Apache-2.0`) enforces fail-closed security controls across filesystem I/O, DuckDB storage, XML/SARIF/OCSF/VEX/ZIP/CMDB parsing, GitOps directory overlays (`assets.d/` and `decisions.d/`), threat-intel caches, offline ML artifacts, remediation handoffs, prompt-injection sanitization, reporting templates, CSV exports, RunManifest verification, CI/CD supply-chain workflows, and the local MCP and browser workbench servers.
+VulnParse-Pin v2.2.1 (`Apache-2.0`) enforces fail-closed security controls across filesystem I/O, DuckDB storage, XML/SARIF/OCSF/VEX/ZIP/CMDB parsing, GitOps directory overlays (`assets.d/` and `decisions.d/`), threat-intel caches, offline ML artifacts, remediation handoffs, prompt-injection sanitization, reporting templates, CSV exports, RunManifest verification, CI/CD supply-chain workflows, and the local MCP and browser workbench servers.
 
 ## Security Goals
 

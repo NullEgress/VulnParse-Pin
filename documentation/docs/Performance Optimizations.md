@@ -1,6 +1,6 @@
 # Performance Optimizations
 
-VulnParse-Pin **v2.2.0** (`Apache-2.0`) builds on the streaming ingestion, columnar DuckDB (`.vpp.db`) execution, and memoized SQL/vectorized pass architecture to scale up to `1,000,000+` multi-scanner findings (`560,706` unique in `v2.2.0` lifecycle runs) while keeping interactive UI queries and bounded Dossier rendering fast and memory-safe on `32 GB` hosts.
+VulnParse-Pin **v2.2.1** (`Apache-2.0`) builds on the streaming ingestion, columnar DuckDB (`.vpp.db`) execution, and memoized SQL/vectorized pass architecture to scale up to `1,000,000+` multi-scanner findings (`560,706` unique in `v2.2.0` lifecycle runs) while keeping interactive UI queries and bounded Dossier rendering fast and memory-safe on `32 GB` hosts.
 
 See [Accuracy and Validation Benchmarks](Accuracy%20and%20Validation%20Benchmarks.md), [Benchmarks](Benchmarks.md), and `benchmarks/bench_scale.py` (`--lifecycle`) for the reproducible `1,000,000`-finding lifecycle benchmark and Layer 1 temporal backtest (`cutoff_year=2025`, `46.03%` alert-volume reduction @ 80% recall vs `CVSS >= 7.0`).
 

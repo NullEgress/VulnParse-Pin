@@ -9,7 +9,7 @@
   </picture>
 </p>
 
-<h1 align="center">VulnParse‑Pin v2.2.0</h1>
+<h1 align="center">VulnParse‑Pin v2.2.1</h1>
 
 <p align="center"><strong>Turn 100,000 noisy Trivy, OpenVAS, Nuclei, and Nessus alerts into a defensible 20-item patch list—offline, in seconds.</strong></p>
 
@@ -22,7 +22,7 @@
 > **Verified Accuracy & Scale:** **46.03% fewer alerts** vs. CVSS >= 7.0 at 80% exploit recall (**39.18% fewer** at 90% recall across 534 unseen 2025–2026 CVEs), **88.70% cross-scanner duplicate collapse** with **100% extraction and 0 false merges**, and **1,000,000 findings processed end-to-end in under 5 minutes** (297.3s ingest & score) within **12.0 GiB peak RAM**. See the [v2.2 Accuracy & Scale Reports](https://github.com/NullEgress/VulnParse-Pin/tree/main/examples/v22-accuracy-and-scale-reports).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/NullEgress/VulnParse-Pin/main/documentation/img/vpp-demo.gif" alt="VulnParse-Pin v2.2.0 offline MCP agent, closed-loop handoff, and browser GUI workbench demo" width="900"><br>
+  <img src="https://raw.githubusercontent.com/NullEgress/VulnParse-Pin/main/documentation/img/vpp-demo.gif" alt="VulnParse-Pin v2.2.1 offline MCP agent, closed-loop handoff, and browser GUI workbench demo" width="900"><br>
   <em>Offline MCP agent, closed-loop handoff, and 8-tab browser workbench demo — <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/demo/vpp-demo.tape">view VHS recording script</a>.</em>
 </p>
 
@@ -35,7 +35,7 @@ pipx install vulnparse-pin && vpp demo --gui                  # Local browser GU
 pipx install "vulnparse-pin[ui]" && vpp demo                  # Interactive terminal TUI
 # Zero-install Docker (writes vpp_demo_output/dossier.html into current directory)
 docker run --rm --user "$(id -u):$(id -g)" --tmpfs /cache:rw,noexec,nosuid -v "$PWD:/work" \
-  ghcr.io/nullegress/vulnparse-pin:2.2.0 demo --no-ui --output-dir /work/vpp_demo_output
+  ghcr.io/nullegress/vulnparse-pin:2.2.1 demo --no-ui --output-dir /work/vpp_demo_output
 ```
 
 Runs 100% offline against bundled Nessus, Trivy, Nuclei, Semgrep, and Nmap sample scans—no telemetry, account, or outbound network access required.
@@ -152,7 +152,7 @@ mkdir -p .vpp-cache
 docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
   --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,noexec,nosuid \
   -v "$PWD:/work" -v "$PWD/.vpp-cache:/cache" \
-  ghcr.io/nullegress/vulnparse-pin:2.2.0 demo --no-ui --output-dir /work/vpp_demo_output
+  ghcr.io/nullegress/vulnparse-pin:2.2.1 demo --no-ui --output-dir /work/vpp_demo_output
 ```
 
 The image defaults to UID/GID 10001; passing `--user "$(id -u):$(id -g)"` avoids Linux bind-mount permission errors. To open the browser workbench from Docker, map `-p 127.0.0.1:8787:8787` and run `gui --db /work/.vpp-demo.db --host 0.0.0.0 --no-open --auth-token-env VPP_GUI_TOKEN --allowed-host localhost` with `-e VPP_GUI_TOKEN=<16+-char-secret>` (required whenever the GUI binds off loopback).
@@ -166,7 +166,7 @@ uvx vulnparse-pin mcp --transport stdio --db .vpp.db   # Run directly with uvx (
 vpp mcp --db .vpp.db --transport stdio                 # Via an installed CLI
 docker run -i --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
   --tmpfs /tmp:rw,noexec,nosuid -v "$PWD:/work" \
-  ghcr.io/nullegress/vulnparse-pin:2.2.0 mcp --transport stdio --db /work/.vpp.db
+  ghcr.io/nullegress/vulnparse-pin:2.2.1 mcp --transport stdio --db /work/.vpp.db
 ```
 
 Client manifests and tool documentation: [MCP Plugin Guide](https://github.com/NullEgress/VulnParse-Pin/tree/main/plugins/vpp-mcp) • [Registry Manifest (server.json)](https://github.com/NullEgress/VulnParse-Pin/blob/main/server.json)
