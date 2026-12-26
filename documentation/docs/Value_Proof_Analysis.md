@@ -1,6 +1,6 @@
 # VulnParse-Pin Value Proof & Methodology Analysis
 
-**Objective:** Document how VulnParse-Pin **v2.2.0** (`Apache-2.0`) converts noisy, multi-scanner and OCSF cloud output into auditable, evidence-backed remediation plans, patch simulations, and closed-loop verification handoffs—while clearly separating **historical v1.x dataset measurements** from **verified v2.0+ scale and `v2.2.0` 4-layer accuracy benchmarks**.
+**Objective:** Document how VulnParse-Pin **v2.2.1** (`Apache-2.0`) converts noisy, multi-scanner and OCSF cloud output into auditable, evidence-backed remediation plans, patch simulations, and closed-loop verification handoffs—while clearly separating **historical v1.x dataset measurements** from **verified v2.0+ scale and `v2.2.0` 4-layer accuracy benchmarks**.
 
 ---
 
@@ -8,7 +8,7 @@
 
 Static CVSS-only triage treats every `9.8` finding as an emergency while burying `3.7–5.5` CVEs that are actively exploited in the wild—and ignores non-CVE exposures (Nuclei default logins, exposed admin panels, cloud CSPM findings, SAST findings), VEX validation, and patch-action consolidation altogether.
 
-VulnParse-Pin **v2.2.0** addresses this with a deterministic, offline-capable **17-table DuckDB pipeline**:
+VulnParse-Pin **v2.2.1** addresses this with a deterministic, offline-capable **17-table DuckDB pipeline**:
 
 1. **Dual-Track Scoring, Extended Intel & Explainable Offline ML (`Scoring@3.0` + `ACI@3.0` + `vpp ml`):** Track A (`cve_threat`) blends authoritative CVSS (`NVD > CNA > GHSA > OSV > Scanner-Supplied`), EPSS v5 piecewise probabilities + FIRST percentiles + 90-day EPSS velocity slopes, signed `< 2 MB` Pre-KEV breakout alerts, non-double-counted CISA KEV + verified exploit signals, bounded supplemental **VulnCheck KEV++** (`+1.5`) and **ENISA EUVD** (`+1.0`, capped `<= +1.5` in `default` only; `0.0` in `bod-26-04`), and `assets.yaml`/`assets.d/` exposure; Track B (`exposure_weakness`) scores non-CVE Nuclei/OCSF/SAST/exposure findings weighted by `detection_mode` `signal_reliability` (including `cloud_cspm: 0.85`).
 2. **Decision-Ready SSVC, SLAs, BOD 26-04 Forensic Triage & Fail-Closed VEX Governance (`Triage@2.0` + `vpp triage`):** Maps every finding to `default` or `--profile bod-26-04` SSVC actions (`Act`, `Attend`, `Track*`, `Track`) and concrete SLAs (`3-day + Forensic Triage`, `14-day`, `60-day`, `Fix on Upgrade`), enforces static SAST P1-cap guardrails, orchestrates the 6-step BOD 26-04 3-day forensic triage workflow (`vpp triage plan|pack|verify` with `7` `TriagePlaybook@1.0` playbooks and `triage_archetype_v1_core`, gating 3-day waivers on DB-backed `CLEAN_NO_IOC_DETECTED` `triage_runs` records), and evaluates **OpenVEX v0.2.0 / CycloneDX 1.5/1.6** VEX statements (`--vex`)—requiring valid justification + impact statements and overriding conflicting claims (`VEX_CONFLICT_OVERRIDE`) whenever CISA KEV, `BOD 26-04` P1, or `active_dast` evidence contradicts suppression.
@@ -97,7 +97,7 @@ In that historical 5,000-finding v1.0.1 run:
 ## Reproduce Locally in 30 Seconds (100% Offline)
 
 ```bash
-# Run the bundled multi-scanner v2.2.0 demo headless (or pass --gui for the browser workbench)
+# Run the bundled multi-scanner v2.2.1 demo headless (or pass --gui for the browser workbench)
 vpp demo --no-ui --profile bod-26-04 --output-dir out/demo
 
 # Run a counterfactual patch simulation on the demo workspace

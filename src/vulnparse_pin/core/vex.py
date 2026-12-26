@@ -17,6 +17,7 @@ import stat
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qsl, unquote
 
+from vulnparse_pin.core.diagnostics import VppDiagnostic, diag_vex_conflict_override
 from vulnparse_pin.core.id import (
     extract_cloud_resource_identity,
     normalize_hostname_value,
@@ -25,6 +26,7 @@ from vulnparse_pin.core.id import (
     normalize_target_uri,
 )
 from vulnparse_pin.io.pfhandler import _is_trusted_darwin_root_symlink
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 
 VALID_VEX_STATUSES: FrozenSet[str] = frozenset(
@@ -518,6 +520,40 @@ class VexStatement:
     requires_subcomponent_purl: bool = False
 
 
+def build_vex_conflict_diagnostic(
+    statement_id: Optional[str],
+    override_reasons: Sequence[str],
+    *,
+    runmanifest_hint: str = "runmanifest.json",
+) -> VppDiagnostic:
+    """Build a sanitized VppDiagnostic explaining why VEX not_affected was overridden by active evidence."""
+    return diag_vex_conflict_override(
+        statement_id or "<statement>",
+        override_reasons,
+        runmanifest_hint=runmanifest_hint,
+    )
+
+
+def _format_vex_conflict_rationale(
+    statement_id: Optional[str],
+    override_reasons: Sequence[str],
+    diag: VppDiagnostic,
+) -> str:
+    clean_stmt = sanitize_terminal_text(statement_id or "<statement>", max_chars=128, multiline=False).strip() or "<statement>"
+    clean_reasons = [
+        sanitize_terminal_text(r, max_chars=128, multiline=False).strip()
+        for r in override_reasons
+        if sanitize_terminal_text(r, max_chars=128, multiline=False).strip()
+    ]
+    return (
+        f"{VEX_CONFLICT_OVERRIDE_REASON_CODE}: VEX not_affected statement "
+        f"{clean_stmt} overridden due to {', '.join(clean_reasons)}; "
+        f"finding remains active. [{diag.error_code}] Vendor not_affected claims cannot suppress "
+        "findings backed by active exploitation or statutory P1 evidence. "
+        "Inspect VEX_CONFLICT_OVERRIDE in 'vpp gui' Finding Inspector or 'vpp verify runmanifest.json'."
+    )
+
+
 @dataclass(frozen=True)
 class VexEvaluation:
     """Deterministic fail-closed VEX evaluation result for a single vulnerability finding."""
@@ -532,20 +568,48 @@ class VexEvaluation:
     justification: Optional[str]
     impact_statement: Optional[str]
     rationale: str
+    diagnostic: Optional[Dict[str, Any]] = None
+
+    def build_diagnostic(self) -> Optional[VppDiagnostic]:
+        if not self.conflict_override:
+            return None
+        return build_vex_conflict_diagnostic(self.statement_id, self.override_reasons)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        clean_stmt_id = (
+            sanitize_terminal_text(self.statement_id, multiline=False)
+            if self.statement_id is not None
+            else None
+        )
+        clean_just = (
+            sanitize_terminal_text(self.justification, multiline=False)
+            if self.justification is not None
+            else None
+        )
+        clean_impact = (
+            sanitize_terminal_text(self.impact_statement, multiline=False)
+            if self.impact_statement is not None
+            else None
+        )
+        clean_reasons = [
+            sanitize_terminal_text(r, multiline=False)
+            for r in self.override_reasons
+        ]
+        payload: Dict[str, Any] = {
             "matched": self.matched,
             "effective_status": self.effective_status,
             "suppress": self.suppress,
             "conflict_override": self.conflict_override,
-            "override_reasons": list(self.override_reasons),
-            "statement_id": self.statement_id,
+            "override_reasons": clean_reasons,
+            "statement_id": clean_stmt_id,
             "document_sha256": self.document_sha256,
-            "justification": self.justification,
-            "impact_statement": self.impact_statement,
-            "rationale": self.rationale,
+            "justification": clean_just,
+            "impact_statement": clean_impact,
+            "rationale": sanitize_terminal_text(self.rationale, multiline=False),
         }
+        if self.diagnostic is not None:
+            payload["diagnostic"] = dict(self.diagnostic)
+        return payload
 
 
 def _unmatched_evaluation(rationale: str = "No matching VEX statement.") -> VexEvaluation:
@@ -763,6 +827,7 @@ class VexRegistry:
 
             if override_reasons:
                 reasons_tuple = tuple(override_reasons)
+                conflict_diag = build_vex_conflict_diagnostic(winner.statement_id, reasons_tuple)
                 return (
                     VexEvaluation(
                         matched=True,
@@ -774,11 +839,12 @@ class VexRegistry:
                         document_sha256=winner.document_sha256,
                         justification=winner.justification,
                         impact_statement=winner.impact_statement,
-                        rationale=(
-                            f"{VEX_CONFLICT_OVERRIDE_REASON_CODE}: VEX not_affected statement "
-                            f"{winner.statement_id} overridden due to {', '.join(reasons_tuple)}; "
-                            "finding remains active."
+                        rationale=_format_vex_conflict_rationale(
+                            winner.statement_id,
+                            reasons_tuple,
+                            conflict_diag,
                         ),
+                        diagnostic=conflict_diag.to_dict(),
                     ),
                     winner,
                 )
@@ -936,6 +1002,7 @@ class VexRegistry:
                     if reason not in merged_reasons:
                         merged_reasons.append(reason)
             reasons_tuple = tuple(merged_reasons)
+            conflict_diag = build_vex_conflict_diagnostic(best_stmt.statement_id, reasons_tuple)
             return VexEvaluation(
                 matched=True,
                 effective_status="conflict_override",
@@ -946,11 +1013,12 @@ class VexRegistry:
                 document_sha256=best_stmt.document_sha256,
                 justification=best_stmt.justification,
                 impact_statement=best_stmt.impact_statement,
-                rationale=(
-                    f"{VEX_CONFLICT_OVERRIDE_REASON_CODE}: VEX not_affected statement "
-                    f"{best_stmt.statement_id} overridden due to {', '.join(reasons_tuple)}; "
-                    "finding remains active."
+                rationale=_format_vex_conflict_rationale(
+                    best_stmt.statement_id,
+                    reasons_tuple,
+                    conflict_diag,
                 ),
+                diagnostic=conflict_diag.to_dict(),
             )
 
         # Non-suppressing CVE statuses strictly prevent suppression even if another CVE is not_affected.
@@ -2037,6 +2105,7 @@ __all__ = [
     "VexEvaluation",
     "VexRegistry",
     "VexStatement",
+    "build_vex_conflict_diagnostic",
     "evaluate_vex_for_finding",
     "infer_requires_subcomponent_purl",
     "is_container_image_purl",

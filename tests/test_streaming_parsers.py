@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import os
 from types import SimpleNamespace
 import tracemalloc
 
@@ -404,6 +405,9 @@ def test_allow_large_honored_across_validator_and_parsers(
     fake_size = 750 * 1024 * 1024  # 750 MB (> 500 MB default cap, < 50 GB allow_large cap)
     real_stat = Path.stat
     real_getsize = Path.stat
+    real_fstat = os.fstat
+    target_stat = real_stat(nessus_file)
+    target_key = (target_stat.st_dev, target_stat.st_ino)
 
     class _StatObj:
         def __init__(self, real):
@@ -414,8 +418,15 @@ def test_allow_large_honored_across_validator_and_parsers(
         def __getattr__(self, name):
             return getattr(self._real, name)
 
+    def _patched_fstat(fd: int):
+        st = real_fstat(fd)
+        if (st.st_dev, st.st_ino) == target_key:
+            return _StatObj(st)
+        return st
+
     monkeypatch.setattr(Path, "stat", lambda self, *a, **kw: _StatObj(real_stat(self, *a, **kw)) if self == nessus_file else real_stat(self, *a, **kw))
     monkeypatch.setattr("os.path.getsize", lambda p: fake_size if Path(p) == nessus_file else real_getsize(Path(p)).st_size)
+    monkeypatch.setattr("os.fstat", _patched_fstat)
 
     # Without allow_large: FileInputValidator exits and parsers reject
     with pytest.raises(SystemExit):

@@ -54,8 +54,8 @@ sbom = ["cyclonedx-bom>=7.3.0"]
 
 [project.urls]
 Homepage = "https://vulnparse-pin.com"
-Repository = "https://github.com/QT-Ashley/VulnParse-Pin"
-Issues = "https://github.com/QT-Ashley/VulnParse-Pin/issues"
+Repository = "https://github.com/NullEgress/VulnParse-Pin"
+Issues = "https://github.com/NullEgress/VulnParse-Pin/issues"
 Documentation = "https://vulnparse-pin.com/docs"
 
 [tool.setuptools]

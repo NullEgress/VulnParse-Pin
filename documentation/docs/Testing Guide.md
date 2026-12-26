@@ -1,6 +1,6 @@
 # Testing Guide
 
-This guide explains how to run tests, check `v2.2.0` feature suites, and verify performance and accuracy benchmarks in VulnParse-Pin.
+This guide explains how to run tests, check `v2.2.1` feature suites, and verify performance and accuracy benchmarks in VulnParse-Pin.
 
 ## Prerequisites
 
@@ -22,7 +22,7 @@ pip install -e ".[dev,ui]"
 > [!NOTE]
 > `test_tui_pilot.py` and interactive `vpp ui` checks require the `[ui]` extra (`textual>=2.1.0`), whereas `vpp gui` and `test_gui_workbench.py` run with zero extra dependencies. Optional extras `[ml]` (`onnxruntime`) and `[ml-train]` (`scikit-learn`) unlock ONNX inference and model retraining checks. Full CI parity installs from the hash-locked `packaging/requirements-ci.txt` closure (`--require-hashes --only-binary=:all:` plus `--no-isolation` local wheel build for `.[dev,ui,mcp,sbom]`) alongside the system packages `groff-base`, `gnupg`, `zstd`, `rpm`, and `createrepo-c`.
 
-## Test Suite Layout (`v2.2.0`)
+## Test Suite Layout (`v2.2.1`)
 
 ### Core v2.2 Handoffs, GitOps, OCSF, VEX, CMDB & Accuracy Suites
 
@@ -45,6 +45,9 @@ pip install -e ".[dev,ui]"
 - `tests/test_v22_r3_bug_hunt_gates.py`: Round 3 `v2.2.0` gate suite covering signal-reliability config precedence, RFC 4180 CSV/XML parser edge cases, SQLite cache sidecar/tamper quarantine checks, webhook pinned-IP TLS SNI checks, and order-invariant multi-CVE VEX evaluation
 - `tests/test_v22_modularization_and_ci_templates.py`: CLI and MCP modularization parity behind backwards-compatible façades, parallel MCP lock ordering, protected-config guards, and hardened CI starter workflow templates (`examples/ci/`)
 - `tests/test_v22_public_benchmark_reports.py`: Public `v2.2.0` accuracy and per-source benchmark report verification (`examples/v22-accuracy-and-scale-reports/`), cross-artifact numerical parity, CLI command truthfulness, and offline zero-script HTML checks
+- `tests/test_workspace_config_and_init.py`: `vpp.toml` workspace configuration (upward discovery, relative path resolution, Git-boundary stop, `--no-config`, and CLI flag precedence), `vpp init` (non-interactive personas, monolithic/overlay layouts, TTY wizard, idempotency, and `--force` rollback safeguards), `vpp config show` provenance output, grouped three-tier `--help`, and symlink/hardlink/traversal/privileged-key guards
+- `tests/test_interactive_defer_and_intel_ux.py`: Interactive `vpp defer` TTY wizard (GitOps fragment, monolithic, and overlay-directory upsert modes, non-TTY/closed-stdin exit `2` fail-closed guards, concurrent-edit conflict rejection, and shell-safe reproducible command hints), `vpp intel status` freshness metadata and recommended-action table/JSON compatibility, and protected-target checks across `export`, `triage`, `defer`, and GUI shadow-asset promotion
+- `tests/test_actionable_diagnostics.py`: Actionable fail-closed diagnostics (`VPP_*`) for BOM-less UTF-16 and malformed prologs, XML DTD/entity/encoding rejections, duplicate overlay IDs and symlinks, OCC conflicts (`409`/CLI), missing unverified assets in `vpp diff`, single- and multi-CVE VEX conflict overrides, missing or stale offline intel caches, terminal-injection stripping, and logger/feed-cache symlink and directory-pinning defenses
 - `benchmarks/triage_drill/run_bod_26_04_drill.py`: Self-contained 6-scenario offline BOD 26-04 drill runner validating clean vs. compromised detection across Windows IIS/Exchange, live POSIX Linux container runtime, and edge appliance (FortiOS, PAN-OS, Ivanti) DFIR exports
 
 ### Core v2.1 ML, Remediation, Workbench & Inventory Suites
@@ -57,7 +60,7 @@ pip install -e ".[dev,ui]"
 - `tests/test_mcp_server.py`: `vpp mcp` (`stdio` and `streamable-http`), `--allow-write` gating, `Host`/`Origin`/Bearer security checks, and SEP-1865 workbench resource
 - `tests/test_gui_workbench.py`: `vpp gui` local HTTP workbench (`X-VPP-CSRF`, zero-CDN CSP, read-only default vs `--allow-write` deferral/Shadow-IT promotion, exports)
 - `tests/test_inventory_compiler.py`: `vpp assets` (`compile`, `audit`, `bootstrap`), multi-source CMDB/cloud/Nmap compilation, pinned-field preservation, and `--fail-on` exit codes
-- `tests/test_cli_v21_roundtable.py`: End-to-end `v2.1.0` cross-feature CLI integration (all 14 subcommands, `ml_governance` in `RunManifest`, `--fail-on pre-kev`, and automatic schema migration)
+- `tests/test_cli_v21_roundtable.py`: End-to-end CLI integration for `vpp assets` (`compile`, `audit`, `bootstrap`), `vpp simulate`, `vpp export --format simulator-html`, `vpp demo --gui` / `vpp gui` security gates, subcommand-registry parity across all 16 registered subcommands, `--debug-path-policy`, and atomic `vpp defer` rollback on unexpected runtime errors
 - `tests/test_validation_showcase.py`: Sanitized multi-scanner operational validation showcase checks
 - `tests/test_cicd_codeql_and_py311_gates.py`: CI/CD workflow CodeQL anti-cache-poisoning and tag-gating checks, `ci.yml`/`release.yml` dependency parity, `.gitignore` and `0o644` static asset hygiene, and repo-wide Python 3.11+ syntax compatibility
 - `tests/test_fuzz_parsers.py`: 4-pillar tests for the Atheris parser fuzzing harness (`fuzz/fuzz_parsers.py` and Atheris-free `fuzz/targets.py`) covering valid parser formats, 64 KiB boundary & zero temp-dir leak checks, offline socket isolation & format auto-detection routing, hostile XXE/UTF-16/deep-JSON corpora, and strict non-masking of unexpected parser errors
@@ -83,7 +86,7 @@ pip install -e ".[dev,ui]"
 - `tests/test_aci_v2.py`: `ACI@2.0` DuckDB signal enrichment across `finding_cves`, `finding_evidence`, and non-CVE Track B findings
 - `tests/test_diff_engine.py`: Scan-over-scan diff deltas, stale-assumption deferral invalidations, and `--fail-on` exit code `2` gates
 - `tests/test_reporting_v2.py`: Decision Defense Dossiers (HTML/MD), Executive Roadmaps, Remediation & Simulator exports, Diff PR comments, streaming DuckDB CSV/JSON exports, and `RunManifest` digest sealing
-- `tests/test_cli_v2.py`: Subcommand CLI (14 subcommands), read-only `vpp verify`, exit codes, and legacy compatibility shims
+- `tests/test_cli_v2.py`: Core subcommand CLI checks (lazy TUI import, dynamic `--version`, `--help`, multi-file `vpp scan`, `vpp diff`, `vpp export`, `vpp defer` with remediation sync, read-only `vpp verify`, `vpp intel status`, `vpp ui` missing-Textual install hint, exit codes `0`/`1`/`2`, orphan-run cleanup, symlink and `--no-csv-sanitize` gates, and deprecated legacy compatibility shims)
 - `tests/test_tui_pilot.py`: Interactive Textual TUI pilot tests (tier/track/KEV/shadow filters, search, pagination, diff tab, dossier export, and deferral modal)
 - `tests/test_demo_offline.py`: 100% offline `vpp demo` end-to-end execution and bundled multi-scanner fixture validation
 
@@ -122,6 +125,9 @@ pytest -q
 
 ```bash
 pytest tests/test_v22_phase1_gates.py tests/test_mcp_gui_hardening_and_handoff.py tests/test_accuracy_benchmark_gates.py tests/test_scale_operational_caveats.py tests/test_ocsf_parser_and_cloud_correlation.py tests/test_vex_ingestion_and_governance.py tests/test_vulncheck_euvd_overlays.py tests/test_enterprise_cmdb_adapters.py tests/test_gitops_overlays_and_occ.py tests/test_triage_forensic_runner.py tests/test_triage_pack_verify_and_governance.py tests/test_gui_forensic_triage_tab.py tests/test_v22_r5_phase1_gates.py tests/test_mcp_glama_tdqs_and_registry.py tests/test_v22_holistic_prerelease_gates.py tests/test_v22_r2_bug_hunt_gates.py tests/test_v22_r3_bug_hunt_gates.py tests/test_v22_modularization_and_ci_templates.py tests/test_v22_public_benchmark_reports.py -v
+
+# Day-2 workspace configuration, interactive UX, and actionable diagnostics suites
+pytest tests/test_workspace_config_and_init.py tests/test_interactive_defer_and_intel_ux.py tests/test_actionable_diagnostics.py -v
 
 # 6-scenario offline BOD 26-04 3-day forensic triage drill
 python benchmarks/triage_drill/run_bod_26_04_drill.py
@@ -229,7 +235,7 @@ See [Benchmarks](Benchmarks.md) and [Performance Optimizations](Performance%20Op
 
 ## Related Docs
 
-- [Contributing](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/CONTRIBUTING.md)
+- [Contributing](https://github.com/NullEgress/VulnParse-Pin/blob/main/CONTRIBUTING.md)
 - [Usage](Usage.md)
 - [Benchmarks](Benchmarks.md)
 - [RunManifest Overview](RunManifest.md)

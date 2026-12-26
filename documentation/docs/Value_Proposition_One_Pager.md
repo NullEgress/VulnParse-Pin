@@ -9,7 +9,7 @@
 - Manual `assets.yaml` rules drift behind cloud and network changes, and `60-day` deferrals go stale silently when a CVE enters KEV, EPSS spikes, or an asset becomes internet-facing.
 - Autonomous coding agents, clients, and auditors demand deterministic, read-only-verified proof—not raw spreadsheets.
 
-## The Solution: VulnParse-Pin v2.2.0 (`Apache-2.0`)
+## The Solution: VulnParse-Pin v2.2.1 (`Apache-2.0`)
 
 **Offline-first vulnerability triage, automated BOD 26-04 3-day forensic collection, closed-loop handoff verification, native VEX & OCSF cloud correlation, zero-server GitOps, and audit defense backed by a 17-table DuckDB workspace (`.vpp.db`):**
 
@@ -45,25 +45,30 @@
 
 VulnParse-Pin evaluates **asset-context exposure** (`assets.yaml` / `assets.d/` `internet_facing` + Nmap open-port verification), **fail-closed VEX posture** (`--vex`), and **`detection_mode` reliability** (`cloud_cspm: 0.85`)—not static AST source-code call-graph reachability or runtime eBPF kernel tracing. Compensating controls are explicitly documented and continuously re-evaluated in `decisions.yaml` / `decisions.d/`.
 
-## Quick Start (`vpp` 14-Subcommand CLI)
+## Quick Start (`vpp` 16-Subcommand CLI)
+
+Bootstrap a repeatable workspace once with `vpp init` so `vpp.toml` stores safe local defaults (`db`, `assets`, `decisions`, `profile`, `output_dir`, `default_export_format`, and `gui_port`)—no repeated path flags on Day-2 commands, while the core install already includes the built-in zero-dependency `vpp gui` browser workbench (`vulnparse-pin[ui]` is optional only for SSH/headless `vpp ui`).
 
 ```bash
-# 1. Run the 100% offline multi-scanner demo in the built-in browser GUI (or omit --gui for TUI)
+# 1. Run the 100% offline multi-scanner demo in the built-in browser GUI (or omit --gui for optional TUI)
 vpp demo --gui --profile bod-26-04
 
-# 2. Compile assets.yaml from cloud/CMDB/Nmap exports and audit coverage drift
+# 2. Initialize a zero-flag workspace (creates vpp.toml, assets.d/, and decisions.d/)
+vpp init --non-interactive --persona sysadmin
+
+# 3. Compile assets.yaml from cloud/CMDB/Nmap exports and audit coverage drift
 vpp assets compile inventory.json --source auto --merge assets.yaml --output assets.yaml
 vpp assets audit --db workspace.vpp.db --assets assets.yaml --fail-on shadow
 
-# 3. Scan multi-scanner inputs into DuckDB and export the full artifact bundle
+# 4. Scan multi-scanner inputs into DuckDB and export the full artifact bundle
 vpp scan scan.nessus trivy.sarif nuclei.jsonl --assets assets.yaml --decisions decisions.yaml \
   --profile bod-26-04 --db workspace.vpp.db --output-all out/release
 
-# 4. Run counterfactual patch simulation and export standalone simulator HTML
+# 5. Run counterfactual patch simulation and export standalone simulator HTML
 vpp simulate --db workspace.vpp.db --goal clear-kev --output-html out/remediation_simulator.html
 vpp export --db workspace.vpp.db --format simulator-html --output out/remediation_simulator.html
 
-# 5. Gate CI on stale assumptions or Pre-KEV momentum, inspect via GUI/MCP, or verify read-only
+# 6. Gate CI on stale assumptions or Pre-KEV momentum, inspect via GUI/MCP, or verify read-only
 vpp diff --db workspace.vpp.db run_prev run_curr --fail-on stale-assumption --output-pr-comment pr.md
 vpp gui --db workspace.vpp.db
 vpp mcp --db workspace.vpp.db --transport stdio

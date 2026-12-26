@@ -4,20 +4,29 @@
 from __future__ import annotations
 
 import csv
+import errno
 import io
 import json
 import os
 from pathlib import Path
 import stat
 import sys
-from typing import Any, BinaryIO, Optional
+from typing import Any, BinaryIO, NoReturn, Optional
 import zlib
 
 import ijson
 from ijson.common import IncompleteJSONError
 
+from vulnparse_pin.cli.errors import VppError
+from vulnparse_pin.core.diagnostics import (
+    VppDiagnostic,
+    diag_bomless_utf16,
+    diag_xml_forbidden_construct,
+)
+from vulnparse_pin.io.pfhandler import FilePathError, FilePermissionError
 from vulnparse_pin.parsers._xml_security import (
     MAX_XML_PROLOG_BYTES,
+    XmlSecurityError,
     _detect_xml_encoding,
     _strip_bom_and_ws_for_prolog,
     inspect_xml_prolog,
@@ -395,6 +404,91 @@ def _read_next_non_empty_line(stream: Any, *, strip_bom: bool = False) -> bytes:
             return raw_line
 
 
+def _open_regular_nofollow_rb(file_path: os.PathLike[str] | str) -> BinaryIO:
+    """Open a regular file read-only without following symlinks or blocking on FIFOs."""
+    raw_str = os.fspath(file_path)
+    if not isinstance(raw_str, str):
+        raw_str = os.fsdecode(raw_str)
+    if "\x00" in raw_str:
+        raise ValueError("Input file path contains forbidden NUL byte.")
+
+    raw_path = Path(raw_str).expanduser()
+    if not raw_path.name or raw_path.name in (".", ".."):
+        raise ValueError(f"Refusing non-regular file path: {file_path}")
+    abs_path = Path(os.path.normpath(os.path.abspath(str(raw_path))))
+    if not abs_path.name or abs_path.name in (".", ".."):
+        raise ValueError(f"Refusing non-regular file path: {file_path}")
+
+    if os.name == "posix":
+        from vulnparse_pin.storage.db import _dir_fd_supported, open_dir_pinned_nofollow
+
+        open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        parent_fd = open_dir_pinned_nofollow(
+            raw_path.parent,
+            label="File Validator parent",
+            error_cls=ValueError,
+        )
+        try:
+            st_parent = os.fstat(parent_fd)
+            try:
+                if _dir_fd_supported(os.open):
+                    fd = os.open(abs_path.name, open_flags, dir_fd=parent_fd)
+                else:
+                    fd = os.open(str(abs_path), open_flags)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ValueError(f"Refusing symlink or non-regular file: {file_path}") from exc
+                raise
+        finally:
+            os.close(parent_fd)
+
+        try:
+            chk_fd = open_dir_pinned_nofollow(
+                raw_path.parent,
+                label="File Validator parent",
+                error_cls=ValueError,
+            )
+            try:
+                st_cur = os.fstat(chk_fd)
+            finally:
+                os.close(chk_fd)
+            if (st_cur.st_dev, st_cur.st_ino) != (st_parent.st_dev, st_parent.st_ino):
+                raise ValueError(
+                    f"Refusing input file: parent directory changed during open: {file_path}"
+                )
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"Refusing symlink or non-regular file: {file_path}")
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+
+        try:
+            return os.fdopen(fd, "rb")
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+
+    st_pre = os.lstat(abs_path)
+    if stat.S_ISLNK(st_pre.st_mode) or not stat.S_ISREG(st_pre.st_mode):
+        raise ValueError(f"Refusing symlink or non-regular file: {file_path}")
+    fh = open(abs_path, "rb")
+    try:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing symlink or non-regular file: {file_path}")
+    except BaseException:
+        fh.close()
+        raise
+    return fh
+
+
 class FileInputValidator:
     def __init__(
         self,
@@ -413,11 +507,97 @@ class FileInputValidator:
         self.max_large_size_bytes = 50 * 1024 * 1024 * 1024
         self.max_nesting = max_nesting
         self.report_json = None
+        self.last_error: Optional[str] = None
+        self.last_error_code: Optional[str] = None
+        self.last_diagnostic: Optional[VppDiagnostic] = None
+
+    def _file_display_name(self) -> str:
+        try:
+            name = Path(str(self.file_path)).name
+        except Exception:
+            name = ""
+        return name or "scan.xml"
+
+    def _diagnostic_for_xml_security_error(self, exc: XmlSecurityError) -> VppDiagnostic:
+        fname = self._file_display_name()
+        if exc.diagnostic_kind == "bomless_utf16":
+            return diag_bomless_utf16(fname, detail=exc.reason or None)
+        return diag_xml_forbidden_construct(
+            exc.reason or "Forbidden XML DOCTYPE/ENTITY construct detected.",
+            file_path=fname,
+        )
+
+    def _record_error(self, message: str, code: str) -> None:
+        self.last_error = str(message)
+        self.last_error_code = str(code)
+
+    def _log_success(self, message: str) -> None:
+        logger = getattr(self.ctx, "logger", None)
+        if logger is not None and hasattr(logger, "print_success"):
+            logger.print_success(message)
+
+    def _fail(
+        self,
+        message: str,
+        *,
+        code: str,
+        raise_error: bool,
+        diagnostic: Optional[VppDiagnostic] = None,
+    ) -> NoReturn:
+        self._record_error(message, code)
+        self.last_diagnostic = diagnostic
+        logger = getattr(self.ctx, "logger", None)
+        if raise_error:
+            if logger is not None and hasattr(logger, "print_error"):
+                logger.print_error(message)
+            raise VppError(message, exit_code=1, diagnostic=self.last_diagnostic)
+        if self.last_diagnostic is not None:
+            plain_msg = self.last_diagnostic.format_plain()
+            if logger is not None and hasattr(logger, "print_error"):
+                logger.print_error(plain_msg)
+            elif logger is not None and hasattr(logger, "error"):
+                logger.error(plain_msg)
+            else:
+                print(plain_msg, file=sys.stderr)
+        elif logger is not None and hasattr(logger, "print_error"):
+            logger.print_error(message)
+        sys.exit(1)
+
+    @staticmethod
+    def _classify_value_error_code(ext: str, message: str) -> str:
+        summary_head = str(message or "").split(" (Why blocked:", 1)[0]
+        low = summary_head.lower()
+        if "extension" in low:
+            return "unsupported_extension"
+        if ext in (".xml", ".nessus"):
+            if any(
+                tok in low
+                for tok in (
+                    "encoding",
+                    "utf-16",
+                    "utf-32",
+                    "ebcdic",
+                    "ucs-4",
+                    "gb18030",
+                    "utf-7",
+                )
+            ):
+                return "invalid_xml_encoding"
+            return "invalid_xml_prolog"
+        if ext == ".gz":
+            return "invalid_gzip"
+        if ext in (".json", ".sarif", ".jsonl", ".ndjson"):
+            return "invalid_json"
+        if ext == ".csv":
+            return "invalid_csv"
+        return "invalid_structure"
 
     def _open_rb(self) -> BinaryIO:
         if self.pfh is not None and hasattr(self.pfh, "open_for_read"):
-            return self.pfh.open_for_read(self.file_path, mode="rb", label="File Validator")
-        return open(self.file_path, "rb")
+            return self.pfh.open_for_read(
+                self.file_path, mode="rb", label="File Validator", log=False
+            )
+        return _open_regular_nofollow_rb(self.file_path)
 
     def _read_head(self, limit: int = _HEAD_CHECK_BYTES) -> bytes:
         with self._open_rb() as f:
@@ -435,393 +615,583 @@ class FileInputValidator:
         except Exception:
             pass
 
-    def is_valid_extension_structure(self) -> bool:
+    def _validate_head_structure_from_bytes(self, head: bytes) -> None:
         fstr = str(self.file_path).lower()
         ext = Path(fstr).suffix
         if ext not in SUPPORTED_INPUT_EXTENSIONS:
-            return False
-        try:
-            head = self._read_head(_HEAD_CHECK_BYTES)
-        except Exception:
-            return False
-
+            raise ValueError(
+                f"File extension '{ext or '(none)'}' is not supported. "
+                f"Supported extensions: {', '.join(SUPPORTED_INPUT_EXTENSIONS)}."
+            )
         if not head:
-            return False
+            raise ValueError("Input file is empty.")
 
         clean = _strip_utf8_bom(head).lstrip()
 
         if ext in (".xml", ".nessus"):
             enc, _ = _detect_xml_encoding(head)
+            if enc in ("utf-16-le", "utf-16-be"):
+                diag = diag_bomless_utf16(self._file_display_name())
+                self.last_diagnostic = diag
+                raise XmlSecurityError(
+                    diag.format_compact(),
+                    diagnostic_kind="bomless_utf16",
+                    reason=diag.summary,
+                )
             if enc is not None:
-                try:
-                    norm = _strip_bom_and_ws_for_prolog(head, is_eof=False)
-                except ValueError:
-                    return False
-                return norm.startswith(b"<") if norm else False
+                norm = _strip_bom_and_ws_for_prolog(
+                    head, is_eof=(len(head) < _HEAD_CHECK_BYTES)
+                )
+                if not norm:
+                    raise ValueError("XML input contains only whitespace.")
+                if not norm.startswith(b"<"):
+                    raise ValueError("XML input does not start with '<' markup.")
+                return
             if not clean:
-                return False
-            return clean.startswith(b"<")
+                raise ValueError("XML input contains only whitespace.")
+            if not clean.startswith(b"<"):
+                raise ValueError("XML input does not start with '<' markup.")
+            return
+
         if not clean:
-            return False
+            raise ValueError("Input file contains only whitespace.")
+
         if ext == ".gz":
             if not head.startswith(GZIP_MAGIC):
-                return False
+                raise ValueError("Invalid gzip file: missing gzip magic header.")
             decompressed = decompress_gzip_head_bounded(head, limit=_HEAD_CHECK_BYTES)
             if not decompressed:
-                return False
+                raise ValueError("Invalid or empty gzip archive.")
             gz_clean = _strip_utf8_bom(decompressed).lstrip()
             if not gz_clean:
-                return False
+                raise ValueError("Gzip input contains only whitespace.")
             if fstr.endswith((".jsonl.gz", ".ndjson.gz")):
                 for line in gz_clean.splitlines():
                     s = line.strip()
                     if s:
-                        return s.startswith(b"{")
-                return False
-            return gz_clean.startswith((b"{", b"["))
+                        if not s.startswith(b"{"):
+                            raise ValueError("Gzip JSONL line must start with a JSON object ('{').")
+                        return
+                raise ValueError("Gzip JSONL file contains no JSON objects.")
+            if not gz_clean.startswith((b"{", b"[")):
+                raise ValueError("Gzip JSON input must start with '{' or '['.")
+            return
+
         if ext in (".json", ".sarif"):
-            return clean.startswith((b"{", b"["))
+            if not clean.startswith((b"{", b"[")):
+                raise ValueError("JSON input must start with '{' or '['.")
+            return
+
         if ext in (".jsonl", ".ndjson"):
             for line in clean.splitlines():
                 s = line.strip()
                 if s:
-                    return s.startswith(b"{")
-            return False
+                    if not s.startswith(b"{"):
+                        raise ValueError("JSONL line must start with a JSON object ('{').")
+                    return
+            raise ValueError("JSONL file contains no JSON objects.")
+
         if ext == ".csv":
-            try:
-                _validate_csv_head_bytes(head)
-            except ValueError:
-                return False
-            return True
-        return False
+            _validate_csv_head_bytes(head)
+            return
 
-    def _validate_jsonl_stream(self, max_lines: Optional[int] = None) -> None:
-        with self._open_rb() as fh:
-            _validate_jsonl_binary_stream(
-                fh,
-                strip_first_bom=True,
-                max_lines=max_lines,
-                empty_error="JSONL file contains no JSON objects.",
+        raise ValueError(f"Unsupported file extension '{ext}'.")
+
+    def is_valid_extension_structure(self, *, _fh: Optional[BinaryIO] = None) -> bool:
+        self.last_error = None
+        self.last_error_code = None
+        self.last_diagnostic = None
+        fstr = str(self.file_path).lower()
+        ext = Path(fstr).suffix
+        if ext not in SUPPORTED_INPUT_EXTENSIONS:
+            self._record_error(
+                f"File extension '{ext or '(none)'}' is not supported. "
+                f"Supported extensions: {', '.join(SUPPORTED_INPUT_EXTENSIONS)}.",
+                "unsupported_extension",
             )
+            return False
+        try:
+            if _fh is not None:
+                head = _fh.read(_HEAD_CHECK_BYTES)
+            else:
+                head = self._read_head(_HEAD_CHECK_BYTES)
+        except Exception as exc:
+            self._record_error(f"Error reading file: {exc}", "read_error")
+            return False
 
-    def _validate_gzip_stream(self) -> None:
+        try:
+            self._validate_head_structure_from_bytes(head)
+        except XmlSecurityError as exc:
+            msg = str(exc)
+            if self.last_diagnostic is None:
+                self.last_diagnostic = self._diagnostic_for_xml_security_error(exc)
+            self._record_error(msg, self._classify_value_error_code(ext, msg))
+            return False
+        except ValueError as exc:
+            msg = str(exc)
+            self.last_diagnostic = None
+            self._record_error(msg, self._classify_value_error_code(ext, msg))
+            return False
+        except Exception as exc:
+            self.last_diagnostic = None
+            self._record_error(f"Invalid initial file structure: {exc}", "invalid_structure")
+            return False
+        return True
+
+    def _validate_jsonl_stream(
+        self, max_lines: Optional[int] = None, *, fh: Optional[BinaryIO] = None
+    ) -> None:
+        if fh is None:
+            with self._open_rb() as owned_fh:
+                _validate_jsonl_binary_stream(
+                    owned_fh,
+                    strip_first_bom=True,
+                    max_lines=max_lines,
+                    empty_error="JSONL file contains no JSON objects.",
+                )
+            return
+        _validate_jsonl_binary_stream(
+            fh,
+            strip_first_bom=True,
+            max_lines=max_lines,
+            empty_error="JSONL file contains no JSON objects.",
+        )
+
+    def _validate_gzip_stream(self, *, fh: Optional[BinaryIO] = None) -> None:
+        if fh is None:
+            with self._open_rb() as owned_fh:
+                self._validate_gzip_stream_handle(owned_fh)
+            return
+        self._validate_gzip_stream_handle(fh)
+
+    def _validate_gzip_stream_handle(self, raw_fh: BinaryIO) -> None:
         max_decomp = LARGE_MAX_DECOMPRESSED_BYTES if self.allow_large else DEFAULT_MAX_DECOMPRESSED_BYTES
         fstr = str(self.file_path).lower()
         is_jsonl_gz = fstr.endswith((".jsonl.gz", ".ndjson.gz"))
-        with self._open_rb() as raw_fh:
-            with BoundedDecompressStream(
-                raw_fh,
-                max_decompressed_bytes=max_decomp,
-                max_ratio=DEFAULT_MAX_COMPRESSION_RATIO,
-                ratio_warmup_bytes=DEFAULT_RATIO_WARMUP_BYTES,
-            ) as gz_stream:
-                if is_jsonl_gz:
-                    _validate_jsonl_binary_stream(
-                        gz_stream,
-                        strip_first_bom=True,
-                        max_lines=None,
-                        empty_error="Gzip JSONL file contains no JSON objects.",
-                    )
-                    return
+        with BoundedDecompressStream(
+            raw_fh,
+            max_decompressed_bytes=max_decomp,
+            max_ratio=DEFAULT_MAX_COMPRESSION_RATIO,
+            ratio_warmup_bytes=DEFAULT_RATIO_WARMUP_BYTES,
+        ) as gz_stream:
+            if is_jsonl_gz:
+                _validate_jsonl_binary_stream(
+                    gz_stream,
+                    strip_first_bom=True,
+                    max_lines=None,
+                    empty_error="Gzip JSONL file contains no JSON objects.",
+                )
+                return
 
-                probe = bytearray()
-                clean_probe = b""
-                bom_pending = True
-                while len(probe) < _LARGE_JSON_PREFIX_BYTES:
-                    chunk = gz_stream.read(4096)
-                    if not chunk:
-                        break
-                    if bom_pending:
-                        chunk = _strip_utf8_bom(chunk)
-                        bom_pending = False
-                    probe.extend(chunk)
-                    clean_probe = bytes(probe).lstrip()
-                    if clean_probe:
-                        break
+            probe = bytearray()
+            clean_probe = b""
+            bom_pending = True
+            while len(probe) < _LARGE_JSON_PREFIX_BYTES:
+                chunk = gz_stream.read(4096)
+                if not chunk:
+                    break
+                if bom_pending:
+                    chunk = _strip_utf8_bom(chunk)
+                    bom_pending = False
+                probe.extend(chunk)
+                clean_probe = bytes(probe).lstrip()
+                if clean_probe:
+                    break
 
-                if not clean_probe:
-                    raise ValueError("Empty gzip JSON file.")
+            if not clean_probe:
+                raise ValueError("Empty gzip JSON file.")
 
-                if clean_probe.startswith(b"["):
-                    if len(clean_probe) < _LARGE_JSON_PREFIX_BYTES:
-                        clean_probe += gz_stream.read(_LARGE_JSON_PREFIX_BYTES - len(clean_probe))
-                    _validate_ijson_prefix(_trim_incomplete_utf8_tail(clean_probe))
-                    return
+            if clean_probe.startswith(b"["):
+                if len(clean_probe) < _LARGE_JSON_PREFIX_BYTES:
+                    clean_probe += gz_stream.read(_LARGE_JSON_PREFIX_BYTES - len(clean_probe))
+                _validate_ijson_prefix(_trim_incomplete_utf8_tail(clean_probe))
+                return
 
-                if not clean_probe.startswith(b"{"):
-                    raise ValueError("Top-level JSON structure is not an object.")
-
-                prefixed = _PrefixedLineStream(clean_probe, gz_stream)
-                first_raw = prefixed.readline(_MAX_JSONL_LINE_BYTES + 1)
-                first_clean = first_raw.strip()
-
-                first_is_complete_obj = False
-                first_decode_err: Optional[json.JSONDecodeError] = None
-                if len(first_raw) <= _MAX_JSONL_LINE_BYTES and first_clean.endswith(b"}"):
-                    try:
-                        first_obj = json.loads(
-                            first_clean.decode("utf-8"), parse_constant=_reject_nan_constant
-                        )
-                    except json.JSONDecodeError as exc:
-                        first_is_complete_obj = False
-                        first_decode_err = exc
-                    except RecursionError as exc:
-                        raise ValueError("JSON nesting depth exceeds maximum safe limit.") from exc
-                    else:
-                        if not isinstance(first_obj, dict):
-                            raise ValueError("Top-level JSON structure is not an object.")
-                        first_is_complete_obj = True
-
-                if first_is_complete_obj:
-                    second_raw = _read_next_non_empty_line(prefixed, strip_bom=False)
-                    if not second_raw:
-                        return
-                    _validate_jsonl_binary_stream(
-                        prefixed,
-                        initial_lines=(second_raw,),
-                        strip_first_bom=False,
-                        max_lines=None,
-                        empty_error="Gzip JSONL file contains no JSON objects.",
-                    )
-                    return
-
-                if (
-                    first_decode_err is None
-                    and len(first_raw) <= _MAX_JSONL_LINE_BYTES
-                    and not first_raw.endswith(b"\n")
-                    and not first_clean.endswith(b"}")
-                ):
-                    raise ValueError("Invalid JSON format: truncated single-line JSON document.")
-
-                extra_prefix = b""
-                if first_decode_err is not None:
-                    second_raw = _read_next_non_empty_line(prefixed, strip_bom=False)
-                    if not second_raw:
-                        raise first_decode_err
-                    extra_prefix = second_raw
-
-                prefix_bytes = first_raw + extra_prefix
-                if len(prefix_bytes) < _LARGE_JSON_PREFIX_BYTES:
-                    prefix_bytes += prefixed.read(_LARGE_JSON_PREFIX_BYTES - len(prefix_bytes))
-                else:
-                    prefix_bytes = prefix_bytes[:_LARGE_JSON_PREFIX_BYTES]
-                clean_prefix = _trim_incomplete_utf8_tail(prefix_bytes.lstrip())
-                if not clean_prefix:
-                    raise ValueError("Empty gzip JSON file.")
-                _validate_ijson_prefix(clean_prefix)
-
-    def _validate_json_stream(self, size_bytes: int) -> None:
-        with self._open_rb() as fh:
-            first_raw = _read_next_non_empty_line(fh, strip_bom=True)
-            if not first_raw:
-                raise ValueError("Empty JSON file.")
-            first_clean = first_raw.strip()
-            if not first_clean.startswith((b"{", b"[")):
+            if not clean_probe.startswith(b"{"):
                 raise ValueError("Top-level JSON structure is not an object.")
 
-            # Support multi-object JSONL / NDJSON stored with a .json suffix even when line 1 > 64 KiB
-            if (
-                first_clean.startswith(b"{")
-                and len(first_raw) <= _MAX_JSONL_LINE_BYTES
-                and first_clean.endswith(b"}")
-            ):
-                first_decode_err: Optional[json.JSONDecodeError] = None
+            prefixed = _PrefixedLineStream(clean_probe, gz_stream)
+            first_raw = prefixed.readline(_MAX_JSONL_LINE_BYTES + 1)
+            first_clean = first_raw.strip()
+
+            first_is_complete_obj = False
+            first_decode_err: Optional[json.JSONDecodeError] = None
+            if len(first_raw) <= _MAX_JSONL_LINE_BYTES and first_clean.endswith(b"}"):
                 try:
                     first_obj = json.loads(
                         first_clean.decode("utf-8"), parse_constant=_reject_nan_constant
                     )
                 except json.JSONDecodeError as exc:
-                    first_obj = None
+                    first_is_complete_obj = False
                     first_decode_err = exc
                 except RecursionError as exc:
                     raise ValueError("JSON nesting depth exceeds maximum safe limit.") from exc
                 else:
                     if not isinstance(first_obj, dict):
                         raise ValueError("Top-level JSON structure is not an object.")
+                    first_is_complete_obj = True
 
-                if first_obj is not None:
-                    second_raw = _read_next_non_empty_line(fh, strip_bom=False)
-                    if not second_raw:
-                        return
-                    _validate_jsonl_binary_stream(
-                        fh,
-                        initial_lines=(second_raw,),
-                        strip_first_bom=False,
-                        max_lines=None,
-                        empty_error="JSONL file contains no JSON objects.",
-                    )
+            if first_is_complete_obj:
+                second_raw = _read_next_non_empty_line(prefixed, strip_bom=False)
+                if not second_raw:
                     return
+                _validate_jsonl_binary_stream(
+                    prefixed,
+                    initial_lines=(second_raw,),
+                    strip_first_bom=False,
+                    max_lines=None,
+                    empty_error="Gzip JSONL file contains no JSON objects.",
+                )
+                return
 
-                if first_decode_err is not None:
-                    second_raw = _read_next_non_empty_line(fh, strip_bom=False)
-                    if not second_raw:
-                        raise first_decode_err
+            if (
+                first_decode_err is None
+                and len(first_raw) <= _MAX_JSONL_LINE_BYTES
+                and not first_raw.endswith(b"\n")
+                and not first_clean.endswith(b"}")
+            ):
+                raise ValueError("Invalid JSON format: truncated single-line JSON document.")
 
-        if size_bytes <= _SMALL_JSON_FULL_STREAM_BYTES:
-            with self._open_rb() as fh:
-                events = ijson.basic_parse(_BomStrippingStream(fh))
-                first = next(events, None)
-                if first is None:
-                    raise ValueError("Empty JSON document.")
-                if first[0] == "start_array":
-                    second = next(events, None)
-                    if second is None or second[0] != "start_map":
-                        raise ValueError("Top-level JSON structure is not an object.")
-                elif first[0] != "start_map":
+            extra_prefix = b""
+            if first_decode_err is not None:
+                second_raw = _read_next_non_empty_line(prefixed, strip_bom=False)
+                if not second_raw:
+                    raise first_decode_err
+                extra_prefix = second_raw
+
+            prefix_bytes = first_raw + extra_prefix
+            if len(prefix_bytes) < _LARGE_JSON_PREFIX_BYTES:
+                prefix_bytes += prefixed.read(_LARGE_JSON_PREFIX_BYTES - len(prefix_bytes))
+            else:
+                prefix_bytes = prefix_bytes[:_LARGE_JSON_PREFIX_BYTES]
+            clean_prefix = _trim_incomplete_utf8_tail(prefix_bytes.lstrip())
+            if not clean_prefix:
+                raise ValueError("Empty gzip JSON file.")
+            _validate_ijson_prefix(clean_prefix)
+
+    def _validate_json_stream(self, size_bytes: int, *, fh: Optional[BinaryIO] = None) -> None:
+        if fh is None:
+            with self._open_rb() as owned_fh:
+                self._validate_json_stream_handle(owned_fh, size_bytes)
+            return
+        self._validate_json_stream_handle(fh, size_bytes)
+
+    def _validate_json_stream_handle(self, fh: BinaryIO, size_bytes: int) -> None:
+        first_raw = _read_next_non_empty_line(fh, strip_bom=True)
+        if not first_raw:
+            raise ValueError("Empty JSON file.")
+        first_clean = first_raw.strip()
+        if not first_clean.startswith((b"{", b"[")):
+            raise ValueError("Top-level JSON structure is not an object.")
+
+        # Support multi-object JSONL / NDJSON stored with a .json suffix even when line 1 > 64 KiB
+        if (
+            first_clean.startswith(b"{")
+            and len(first_raw) <= _MAX_JSONL_LINE_BYTES
+            and first_clean.endswith(b"}")
+        ):
+            first_decode_err: Optional[json.JSONDecodeError] = None
+            try:
+                first_obj = json.loads(
+                    first_clean.decode("utf-8"), parse_constant=_reject_nan_constant
+                )
+            except json.JSONDecodeError as exc:
+                first_obj = None
+                first_decode_err = exc
+            except RecursionError as exc:
+                raise ValueError("JSON nesting depth exceeds maximum safe limit.") from exc
+            else:
+                if not isinstance(first_obj, dict):
                     raise ValueError("Top-level JSON structure is not an object.")
-                for _ in events:
-                    pass
+
+            if first_obj is not None:
+                second_raw = _read_next_non_empty_line(fh, strip_bom=False)
+                if not second_raw:
+                    return
+                _validate_jsonl_binary_stream(
+                    fh,
+                    initial_lines=(second_raw,),
+                    strip_first_bom=False,
+                    max_lines=None,
+                    empty_error="JSONL file contains no JSON objects.",
+                )
+                return
+
+            if first_decode_err is not None:
+                second_raw = _read_next_non_empty_line(fh, strip_bom=False)
+                if not second_raw:
+                    raise first_decode_err
+
+        fh.seek(0)
+        if size_bytes <= _SMALL_JSON_FULL_STREAM_BYTES:
+            events = ijson.basic_parse(_BomStrippingStream(fh))
+            first = next(events, None)
+            if first is None:
+                raise ValueError("Empty JSON document.")
+            if first[0] == "start_array":
+                second = next(events, None)
+                if second is None or second[0] != "start_map":
+                    raise ValueError("Top-level JSON structure is not an object.")
+            elif first[0] != "start_map":
+                raise ValueError("Top-level JSON structure is not an object.")
+            for _ in events:
+                pass
             return
 
         # Bounded streaming prefix check for large JSON/SARIF/OCSF (> 2 MB) without loading into RAM
-        with self._open_rb() as fh:
-            prefix = fh.read(_LARGE_JSON_PREFIX_BYTES)
+        prefix = fh.read(_LARGE_JSON_PREFIX_BYTES)
         clean_prefix = _trim_incomplete_utf8_tail(_strip_utf8_bom(prefix).lstrip())
         if not clean_prefix:
             raise ValueError("Empty JSON file.")
 
         is_root_array = _validate_ijson_prefix(clean_prefix)
 
-        # Tail sanity check for truncated large JSON object or array
+        # Tail sanity check for truncated large JSON object or array on the same opened handle
         expected_tail = b"]" if is_root_array else b"}"
         try:
-            with self._open_rb() as fh:
-                if fh.seekable():
-                    fh.seek(max(0, size_bytes - 4096))
-                    tail = fh.read(4096).rstrip()
-                    if tail and not tail.endswith(expected_tail):
-                        raise ValueError(
-                            f"Large JSON file appears truncated (missing closing '{expected_tail.decode('ascii')}')."
-                        )
+            if fh.seekable():
+                fh.seek(max(0, size_bytes - 4096))
+                tail = fh.read(4096).rstrip()
+                if tail and not tail.endswith(expected_tail):
+                    raise ValueError(
+                        f"Large JSON file appears truncated (missing closing '{expected_tail.decode('ascii')}')."
+                    )
         except ValueError:
             raise
         except Exception:
             pass
 
-    def _validate_csv_stream(self) -> None:
-        with self._open_rb() as fh:
-            head_buf = bytearray()
-            while len(head_buf) < _HEAD_CHECK_BYTES:
-                chunk = fh.read(_HEAD_CHECK_BYTES - len(head_buf))
-                if not chunk:
-                    break
-                head_buf.extend(chunk)
-            head = bytes(head_buf)
-            _validate_csv_head_bytes(head)
+    def _validate_csv_stream(self, *, fh: Optional[BinaryIO] = None) -> None:
+        if fh is None:
+            with self._open_rb() as owned_fh:
+                self._validate_csv_stream_handle(owned_fh)
+            return
+        self._validate_csv_stream_handle(fh)
 
-            while True:
-                chunk = fh.read(1024 * 1024)
-                if not chunk:
-                    break
-                if b"\x00" in chunk:
-                    raise ValueError("CSV input contains invalid binary NUL bytes.")
+    def _validate_csv_stream_handle(self, fh: BinaryIO) -> None:
+        head_buf = bytearray()
+        while len(head_buf) < _HEAD_CHECK_BYTES:
+            chunk = fh.read(_HEAD_CHECK_BYTES - len(head_buf))
+            if not chunk:
+                break
+            head_buf.extend(chunk)
+        head = bytes(head_buf)
+        _validate_csv_head_bytes(head)
 
-    def _validate_xml_stream(self) -> None:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            if b"\x00" in chunk:
+                raise ValueError("CSV input contains invalid binary NUL bytes.")
+
+    def _validate_xml_stream(self, *, fh: Optional[BinaryIO] = None) -> None:
+        if fh is None:
+            with self._open_rb() as owned_fh:
+                self._validate_xml_stream_handle(owned_fh)
+            return
+        self._validate_xml_stream_handle(fh)
+
+    def _validate_xml_stream_handle(self, fh: BinaryIO) -> None:
         buf = bytearray()
         enc_checked = False
-        with self._open_rb() as fh:
-            while True:
-                chunk = fh.read(_HEAD_CHECK_BYTES)
-                if not chunk:
-                    inspect_xml_prolog(bytes(buf), is_eof=True)
-                    return
-                buf.extend(chunk)
-                if not enc_checked and len(buf) >= 2:
-                    enc, _ = _detect_xml_encoding(bytes(buf))
-                    if enc in ("utf-16-le", "utf-16-be"):
-                        raise ValueError(
-                            "Unsupported BOM-less UTF-16 XML encoding; provide a UTF-16 BOM or UTF-8."
-                        )
-                    if len(buf) >= 4 or enc is not None:
-                        enc_checked = True
-                root_reached, _ = inspect_xml_prolog(bytes(buf), is_eof=False)
-                if root_reached:
-                    return
-                if len(buf) > MAX_XML_PROLOG_BYTES:
-                    raise ValueError("XML prolog exceeds maximum safe size before root element.")
-
-    def validate(self):
-        if not os.path.lexists(self.file_path):
-            self.ctx.logger.print_error(f"File does not exist: {self.file_path}")
-            sys.exit(1)
-
-        if self.pfh is not None and hasattr(self.pfh, "ensure_readable_file"):
-            try:
-                self.pfh.ensure_readable_file(self.file_path, label="File Validator", log=False)
-            except Exception as exc:
-                self.ctx.logger.print_error(f"File failed security validation: {exc}")
-                sys.exit(1)
-        else:
-            try:
-                st = os.lstat(self.file_path)
-            except OSError as exc:
-                self.ctx.logger.print_error(f"File is not accessible: {exc}")
-                sys.exit(1)
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                self.ctx.logger.print_error(
-                    f"Refusing symlink or non-regular file: {self.file_path}"
+        while True:
+            chunk = fh.read(_HEAD_CHECK_BYTES)
+            if not chunk:
+                if not buf:
+                    raise ValueError("XML input is empty.")
+                root_reached, _ = inspect_xml_prolog(bytes(buf), is_eof=True)
+                if not root_reached:
+                    raise ValueError("XML input ended before root element.")
+                return
+            buf.extend(chunk)
+            is_eof = False
+            if len(chunk) < _HEAD_CHECK_BYTES:
+                nxt = fh.read(1)
+                if not nxt:
+                    is_eof = True
+                else:
+                    buf.extend(nxt)
+            if not enc_checked and len(buf) >= 2:
+                enc, _ = _detect_xml_encoding(bytes(buf))
+                if enc in ("utf-16-le", "utf-16-be"):
+                    diag = diag_bomless_utf16(self._file_display_name())
+                    self.last_diagnostic = diag
+                    raise XmlSecurityError(
+                        diag.format_compact(),
+                        diagnostic_kind="bomless_utf16",
+                        reason=diag.summary,
+                    )
+                if len(buf) >= 4 or enc is not None:
+                    enc_checked = True
+            root_reached, _ = inspect_xml_prolog(bytes(buf), is_eof=is_eof)
+            if root_reached:
+                return
+            if is_eof:
+                raise ValueError("XML input ended before root element.")
+            if len(buf) > MAX_XML_PROLOG_BYTES:
+                reason = "XML prolog exceeds maximum safe size before root element."
+                diag = diag_xml_forbidden_construct(
+                    reason,
+                    file_path=self._file_display_name(),
                 )
-                sys.exit(1)
+                self.last_diagnostic = diag
+                raise XmlSecurityError(
+                    diag.format_compact(),
+                    diagnostic_kind="xml_forbidden_construct",
+                    reason=diag.summary,
+                )
 
-        if not os.path.exists(self.file_path):
-            self.ctx.logger.print_error(f"File does not exist: {self.file_path}")
-            sys.exit(1)
+    def _fstat_regular_size(self, fh: BinaryIO, *, raise_error: bool) -> int:
+        fileno_fn = getattr(fh, "fileno", None)
+        if callable(fileno_fn):
+            try:
+                fd = fileno_fn()
+            except (AttributeError, OSError, io.UnsupportedOperation, ValueError):
+                fd = None
+            if isinstance(fd, int) and fd >= 0:
+                try:
+                    st = os.fstat(fd)
+                except OSError as exc:
+                    self._fail(
+                        f"File is not accessible: {exc}",
+                        code="file_unreadable",
+                        raise_error=raise_error,
+                    )
+                if not stat.S_ISREG(st.st_mode):
+                    self._fail(
+                        f"Refusing symlink or non-regular file: {self.file_path}",
+                        code="file_security_error",
+                        raise_error=raise_error,
+                    )
+                return int(st.st_size)
 
-        if not os.access(self.file_path, os.R_OK):
-            self.ctx.logger.print_error(f"File is not readable: {self.file_path}")
-            sys.exit(1)
+        # In-memory stream fallback (e.g. io.BytesIO from custom test open_for_read mocks)
+        if hasattr(fh, "seek") and hasattr(fh, "tell"):
+            try:
+                cur_pos = fh.tell()
+                fh.seek(0, io.SEEK_END)
+                size_bytes = int(fh.tell())
+                fh.seek(cur_pos)
+                return size_bytes
+            except (OSError, io.UnsupportedOperation, ValueError):
+                return 0
+        return 0
 
-        if not self.is_valid_extension_structure():
-            self.ctx.logger.print_error("File extention or initial structure invalid.")
-            sys.exit(1)
+    def validate(self, *, raise_error: bool = False):
+        self.last_error = None
+        self.last_error_code = None
+        self.last_diagnostic = None
 
-        size_bytes = os.path.getsize(self.file_path)
-        limit = self.max_large_size_bytes if self.allow_large else self.max_size_bytes
-
-        if size_bytes > limit:
-            self.ctx.logger.print_error(
-                f"File exceeds size limit. Size: {size_bytes/1024/1024:.2f} MB exceeds limit"
-                f"({limit/1024/1024:.0f} MB). Use --allow-large for enterprise-size reports."
-            )
-            sys.exit(1)
-
-        if self.allow_large and size_bytes > self.max_size_bytes:
-            self.ctx.logger.print_warning(
-                f"⚠️ Large file mode enabled. File size = {size_bytes/1024/1024:.2f} MB. "
-                f"Parsing may be slow or memory intensive."
-            )
-
-        self._record_allow_large_hint()
-
-        ext = Path(str(self.file_path).lower()).suffix
         try:
-            if ext == ".gz":
-                self._validate_gzip_stream()
-                self.ctx.logger.print_success(f"File validated: {self.file_path}")
-            elif ext in (".jsonl", ".ndjson"):
-                self._validate_jsonl_stream()
-                self.ctx.logger.print_success(f"File validated: {self.file_path}")
-            elif ext in (".json", ".sarif"):
-                self._validate_json_stream(size_bytes)
-                self.ctx.logger.print_success(f"File loaded: {self.file_path}")
-            elif ext == ".csv":
-                self._validate_csv_stream()
-                self.ctx.logger.print_success(f"File validated: {self.file_path}")
-            else:
-                self._validate_xml_stream()
-                self.ctx.logger.print_success(f"File validated: {self.file_path}")
-        except (IncompleteJSONError, json.JSONDecodeError, zlib.error) as e:
-            self.ctx.logger.print_error(f"Invalid JSON format: {e}")
-            sys.exit(1)
-        except ValueError as e:
-            msg = str(e)
-            if "not an object" in msg:
-                self.ctx.logger.print_error("Top-level JSON structure is not an object.")
-            else:
-                self.ctx.logger.print_error(f"Invalid input structure: {e}")
-            sys.exit(1)
-        except Exception as e:
-            self.ctx.logger.print_error(f"Error reading file: {e}")
-            sys.exit(1)
+            fh = self._open_rb()
+        except FileNotFoundError:
+            self._fail(
+                f"File does not exist: {self.file_path}",
+                code="file_not_found",
+                raise_error=raise_error,
+            )
+        except PermissionError as exc:
+            self._fail(
+                f"File is not readable: {self.file_path} ({exc})",
+                code="file_unreadable",
+                raise_error=raise_error,
+            )
+        except (FilePathError, FilePermissionError) as exc:
+            self._fail(
+                f"File failed security validation: {exc}",
+                code="file_security_error",
+                raise_error=raise_error,
+            )
+        except ValueError as exc:
+            self._fail(
+                str(exc),
+                code="file_security_error",
+                raise_error=raise_error,
+            )
+        except OSError as exc:
+            self._fail(
+                f"File is not accessible: {exc}",
+                code="file_unreadable",
+                raise_error=raise_error,
+            )
+
+        with fh:
+            size_bytes = self._fstat_regular_size(fh, raise_error=raise_error)
+            limit = self.max_large_size_bytes if self.allow_large else self.max_size_bytes
+
+            if size_bytes > limit:
+                self._fail(
+                    f"File exceeds size limit. Size: {size_bytes/1024/1024:.2f} MB exceeds limit"
+                    f"({limit/1024/1024:.0f} MB). Use --allow-large for enterprise-size reports.",
+                    code="file_too_large",
+                    raise_error=raise_error,
+                )
+
+            if not self.is_valid_extension_structure(_fh=fh):
+                err_msg = self.last_error or "File extension or initial structure invalid."
+                err_code = self.last_error_code or "invalid_structure"
+                self._fail(
+                    err_msg,
+                    code=err_code,
+                    raise_error=raise_error,
+                    diagnostic=self.last_diagnostic,
+                )
+
+            if self.allow_large and size_bytes > self.max_size_bytes:
+                logger = getattr(self.ctx, "logger", None)
+                if logger is not None and hasattr(logger, "print_warning"):
+                    logger.print_warning(
+                        f"⚠️ Large file mode enabled. File size = {size_bytes/1024/1024:.2f} MB. "
+                        f"Parsing may be slow or memory intensive."
+                    )
+
+            self._record_allow_large_hint()
+
+            fh.seek(0)
+            ext = Path(str(self.file_path).lower()).suffix
+            try:
+                if ext == ".gz":
+                    self._validate_gzip_stream(fh=fh)
+                    self._log_success(f"File validated: {self.file_path}")
+                elif ext in (".jsonl", ".ndjson"):
+                    self._validate_jsonl_stream(fh=fh)
+                    self._log_success(f"File validated: {self.file_path}")
+                elif ext in (".json", ".sarif"):
+                    self._validate_json_stream(size_bytes, fh=fh)
+                    self._log_success(f"File loaded: {self.file_path}")
+                elif ext == ".csv":
+                    self._validate_csv_stream(fh=fh)
+                    self._log_success(f"File validated: {self.file_path}")
+                else:
+                    self._validate_xml_stream(fh=fh)
+                    self._log_success(f"File validated: {self.file_path}")
+            except XmlSecurityError as e:
+                msg = str(e)
+                diag = self.last_diagnostic or self._diagnostic_for_xml_security_error(e)
+                self._fail(
+                    f"Invalid input structure: {msg}",
+                    code=self._classify_value_error_code(ext, msg),
+                    raise_error=raise_error,
+                    diagnostic=diag,
+                )
+            except (IncompleteJSONError, json.JSONDecodeError, zlib.error) as e:
+                err_code = "invalid_gzip" if isinstance(e, zlib.error) else "invalid_json"
+                self._fail(f"Invalid JSON format: {e}", code=err_code, raise_error=raise_error)
+            except ValueError as e:
+                msg = str(e)
+                if "not an object" in msg:
+                    self._fail(
+                        "Top-level JSON structure is not an object.",
+                        code="invalid_json",
+                        raise_error=raise_error,
+                    )
+                self._fail(
+                    f"Invalid input structure: {msg}",
+                    code=self._classify_value_error_code(ext, msg),
+                    raise_error=raise_error,
+                )
+            except Exception as e:
+                self._fail(f"Error reading file: {e}", code="read_error", raise_error=raise_error)
 
         return self.file_path

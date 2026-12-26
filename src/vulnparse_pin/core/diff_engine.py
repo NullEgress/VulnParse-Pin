@@ -17,6 +17,7 @@ import duckdb
 
 from vulnparse_pin.core.assets_context import DecisionEvaluation, DecisionsRegistry
 from vulnparse_pin.core.config_validator import normalize_triage_profile
+from vulnparse_pin.core.diagnostics import diag_unverified_asset_missing
 from vulnparse_pin.core.handoff import load_handoff_file, verify_handoff_integrity
 from vulnparse_pin.core.passes.Triage.triage_pass import (
     TriageDecisionPass,
@@ -59,6 +60,23 @@ def _normalize_profile_safe(raw_profile: Any) -> str:
         return normalize_triage_profile(raw_profile)
     except RuntimeError:
         return str(raw_profile).strip().lower()
+
+
+_EPHEMERAL_DIFF_DB_HINT_PREFIXES: Tuple[str, ...] = (
+    "vpp-re-enrich-",
+    "vpp-mcp-diff-",
+)
+
+
+def _sanitize_diff_db_hint(raw_hint: Optional[str]) -> str:
+    """Return a non-ephemeral DB hint for handoff diagnostics (never leaks temp snapshot dirs)."""
+    cleaned = str(raw_hint).strip() if raw_hint is not None else ""
+    if not cleaned or cleaned == ":memory:":
+        return ".vpp.db"
+    lowered = cleaned.lower()
+    if any(prefix in lowered for prefix in _EPHEMERAL_DIFF_DB_HINT_PREFIXES):
+        return ".vpp.db"
+    return cleaned
 
 
 class NoBaselineRunError(ValueError):
@@ -1337,9 +1355,13 @@ class HandoffVerificationResult:
     summary: str
     forensic_triage_status: str = "NOT_REQUIRED"
     unverified_3day_finding_ids: List[str] = field(default_factory=list)
+    diagnostic: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        if payload.get("diagnostic") is None:
+            payload.pop("diagnostic", None)
+        return payload
 
 
 @dataclass(frozen=True)
@@ -2497,6 +2519,7 @@ class DiffEngine:
         target_clean_triage_fids: Optional[Set[str]] = None,
         target_suspicious_triage_fids: Optional[Set[str]] = None,
         target_non_clean_triage_fids: Optional[Set[str]] = None,
+        db_path: str = ".vpp.db",
     ) -> List[HandoffVerificationResult]:
         results: List[HandoffVerificationResult] = []
         for source, payload in loaded_handoffs:
@@ -2577,6 +2600,7 @@ class DiffEngine:
 
             observed_risk = round(max(0.0, observed_risk_raw), 4)
 
+            hv_diag_dict: Optional[Dict[str, Any]] = None
             if len(new_p1_or_kev_fids) > 0:
                 status = "REGRESSED_OR_NEW_EXPOSURE"
                 summary_text = (
@@ -2586,11 +2610,21 @@ class DiffEngine:
                 )
             elif len(missing_touched_assets) > 0:
                 status = "UNVERIFIED_ASSET_MISSING"
+                db_hint = _sanitize_diff_db_hint(db_path)
+                hv_diag = diag_unverified_asset_missing(
+                    handoff_id,
+                    missing_touched_assets,
+                    db_path=db_hint,
+                )
+                hv_diag_dict = hv_diag.to_dict()
                 summary_text = (
                     f"Unverified asset missing: {len(missing_touched_assets)}/{len(touched_assets)} "
                     f"touched asset(s) absent from target run ({len(closed_fids)}/{expected_count} "
                     f"expected finding(s) closed, {len(remaining_fids)} remaining; "
-                    f"observed risk reduced {observed_risk:.2f}/{proj_risk:.2f})."
+                    f"observed risk reduced {observed_risk:.2f}/{proj_risk:.2f}). "
+                    "Host disappearance from a follow-up scan does not prove vulnerabilities were patched "
+                    "(host may be offline, firewalled, or out of scanner scope); "
+                    "inspect coverage via 'vpp assets audit'."
                 )
             elif len(remaining_fids) == 0:
                 status = "VERIFIED_CLOSED"
@@ -2678,6 +2712,7 @@ class DiffEngine:
                     summary=summary_text,
                     forensic_triage_status=forensic_triage_status,
                     unverified_3day_finding_ids=unverified_3day_fids,
+                    diagnostic=hv_diag_dict,
                 )
             )
         return results
@@ -2696,6 +2731,7 @@ class DiffEngine:
         handoff_hmac_key: Optional[str] = None,
         auto_verify_recorded_handoffs: bool = True,
         pfh: Optional[Any] = None,
+        db_path_hint: Optional[str] = None,
     ) -> DiffReport:
         """
         Execute cross-run comparison across all 4 Playbook delta categories +
@@ -3241,6 +3277,13 @@ class DiffEngine:
             base_asset_by_fid=base_asset_by_fid,
             target_asset_by_fid=target_asset_by_fid,
         )
+        hint_override = str(db_path_hint).strip() if db_path_hint is not None else ""
+        if hint_override and hint_override != ":memory:":
+            raw_hint: Optional[str] = hint_override
+        else:
+            raw_self_db = getattr(self.db, "db_path", None)
+            raw_hint = str(raw_self_db) if raw_self_db is not None else None
+        eff_db_hint = _sanitize_diff_db_hint(raw_hint)
         handoff_verifications = self._evaluate_handoff_verifications(
             loaded_handoffs=loaded_handoffs,
             base_run_id=resolved_base,
@@ -3257,6 +3300,7 @@ class DiffEngine:
             target_clean_triage_fids=target_clean_fids,
             target_suspicious_triage_fids=target_susp_fids,
             target_non_clean_triage_fids=target_non_clean_fids,
+            db_path=eff_db_hint,
         )
         handoffs_verified_count = len(handoff_verifications)
         handoffs_closed_count = sum(

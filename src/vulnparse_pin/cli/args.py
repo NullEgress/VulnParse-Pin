@@ -13,12 +13,21 @@ from pathlib import Path
 import re
 import stat
 import sys
-from typing import Optional, Sequence, Union
+from typing import Any, Optional, Sequence, Union
 
 from vulnparse_pin import __version__
+from vulnparse_pin.core.workspace_config import (
+    ALLOWED_EXPORT_FORMATS,
+    WorkspaceConfig,
+    _has_forbidden_control_chars,
+    build_effective_config_provenance,
+    discover_and_load_workspace_config,
+    discover_workspace_config,
+)
 
 PathLikeSimple = Union[str, Path]
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_TRIAGE_ID_RE = re.compile(r"\Atrg_v1_[0-9a-f]{16}\Z")
 
 SUBCOMMANDS = frozenset({
     "scan",
@@ -35,6 +44,8 @@ SUBCOMMANDS = frozenset({
     "assets",
     "simulate",
     "triage",
+    "init",
+    "config",
 })
 
 _DEMO_NMAP_SAMPLE_NAME = "base_test_nmap.xml"
@@ -88,6 +99,8 @@ _VALUE_TAKING_FLAGS = frozenset({
     "--plan", "--artifacts-dir", "--archive", "--triage-hmac-env",
     "--emit-decision-fragment", "--decision-status", "--decision-owner",
     "--decision-rationale", "--decision-expires-at",
+    "--config", "--persona", "--default-export-format", "--gui-port",
+    "--dir", "--intel-cache-dir",
 })
 
 
@@ -175,6 +188,10 @@ class _OctalAwareDefaultsHelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
             if "%(default)" not in help_text and "(default:" not in help_text:
                 return f"{help_text} (default: flatten)"
             return help_text
+        if action.dest == "portable" and action.default is None:
+            if "%(default)" not in help_text and "(default:" not in help_text:
+                return f"{help_text} (default: False)"
+            return help_text
         if action.dest in ("file_mode", "dir_mode") and isinstance(action.default, int):
             if "%(default)" not in help_text and "(default:" not in help_text:
                 return f"{help_text} (default: 0o{action.default:03o})"
@@ -182,6 +199,67 @@ class _OctalAwareDefaultsHelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
         if "(default:" in help_text:
             return help_text
         return super()._get_help_string(action)
+
+
+_HELP_COMMAND_TIERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Core Daily Workflow", ("demo", "init", "scan", "gui", "diff", "export")),
+    ("Triage & Governance", ("defer", "simulate", "assets", "triage", "verify", "config")),
+    ("Automation & Advanced", ("ui", "mcp", "intel", "ml")),
+)
+
+
+class _GroupedSubcommandsHelpFormatter(_OctalAwareDefaultsHelpFormatter):
+    """Render top-level `vpp --help` subcommands in 3 operator-focused tiers."""
+
+    def _fill_text(self, text: str, width: int, indent: str) -> str:
+        out_lines: list[str] = []
+        for raw_line in text.splitlines():
+            if not raw_line.strip():
+                out_lines.append("")
+            else:
+                out_lines.append(super()._fill_text(raw_line, width, indent))
+        return "\n".join(out_lines)
+
+    def _format_action(self, action: argparse.Action) -> str:
+        if not isinstance(action, argparse._SubParsersAction):
+            return super()._format_action(action)
+
+        subactions = list(action._get_subactions())
+        by_name = {sa.dest: sa for sa in subactions}
+        rendered: set[str] = set()
+        parts: list[str] = []
+
+        self._indent()
+        try:
+            for tier_title, names in _HELP_COMMAND_TIERS:
+                tier_items = [by_name[name] for name in names if name in by_name]
+                if not tier_items:
+                    continue
+                if parts:
+                    parts.append("\n")
+                parts.append(f"{' ' * self._current_indent}{tier_title}:\n")
+                self._indent()
+                try:
+                    for sa in tier_items:
+                        rendered.add(sa.dest)
+                        parts.append(self._format_action(sa))
+                finally:
+                    self._dedent()
+
+            leftovers = [sa for sa in subactions if sa.dest not in rendered]
+            if leftovers:
+                if parts:
+                    parts.append("\n")
+                parts.append(f"{' ' * self._current_indent}Other Commands:\n")
+                self._indent()
+                try:
+                    for sa in leftovers:
+                        parts.append(self._format_action(sa))
+                finally:
+                    self._dedent()
+        finally:
+            self._dedent()
+        return self._join_parts(parts)
 
 
 def parse_mode(value: str) -> int:
@@ -257,6 +335,44 @@ def valid_existing_path(path: PathLikeSimple) -> Path:
     if not os.access(path, os.R_OK):
         raise argparse.ArgumentTypeError(f"Path: '{path}' is not readable.")
     return Path(path)
+
+
+def valid_existing_dir(path: PathLikeSimple) -> Path:
+    raw = str(path)
+    if "\x00" in raw or not raw.strip():
+        raise argparse.ArgumentTypeError("Directory path must be a non-empty path without NUL bytes.")
+    expanded = Path(raw).expanduser()
+    try:
+        st = os.lstat(expanded)
+    except OSError as exc:
+        raise argparse.ArgumentTypeError(
+            f"Directory: '{path}' does not exist or is not a directory."
+        ) from exc
+    if stat.S_ISLNK(st.st_mode):
+        # Defer symlink policy enforcement to PermFileHandler (--forbid-symlinks-read / --allow-symlinks-read).
+        return Path(path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise argparse.ArgumentTypeError(f"Directory: '{path}' must be an existing directory.")
+    if not os.access(expanded, os.R_OK | os.X_OK):
+        raise argparse.ArgumentTypeError(f"Directory: '{path}' is not readable or accessible.")
+    return Path(path)
+
+
+def _validate_non_empty_subp_path(
+    subp: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    attr_name: str,
+    flag_name: str,
+) -> None:
+    raw_val = getattr(args, attr_name, None)
+    if raw_val is not None:
+        raw_str = os.fspath(raw_val) if isinstance(raw_val, os.PathLike) else str(raw_val)
+        if "\x00" in raw_str or _has_forbidden_control_chars(raw_str) or not raw_str.strip():
+            subp.error(
+                f"{flag_name} must not be empty or whitespace and must not contain control, BiDi, or NUL characters."
+            )
+        cleaned = raw_str.strip()
+        setattr(args, attr_name, Path(cleaned) if isinstance(raw_val, Path) else cleaned)
 
 
 def valid_nmap_adapter_file(path: PathLikeSimple) -> Path:
@@ -485,6 +601,20 @@ def _add_common_runtime_options(
         type=valid_log_level,
     )
     gen_group.add_argument(
+        "--config",
+        dest="config",
+        default=argparse.SUPPRESS,
+        metavar="PATH",
+        help="Path to workspace vpp.toml configuration file.",
+    )
+    gen_group.add_argument(
+        "--no-config",
+        dest="no_config",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Disable automatic vpp.toml workspace config discovery.",
+    )
+    gen_group.add_argument(
         "--version",
         "-v",
         help="Show program version and exit.",
@@ -556,7 +686,7 @@ def _add_common_runtime_options(
         "--portable",
         "-P",
         action="store_true",
-        default=_d(False),
+        default=_d(None),
         help="Use ./data folder next to executable/script for application data (config/cache/logs/output).",
     )
 
@@ -591,7 +721,7 @@ def _configure_scan_parser(scan_parser: argparse.ArgumentParser) -> None:
     scan_group.add_argument("--min-ingestion-confidence", type=float, default=0.0, metavar="0.0-1.0", help="Reject findings whose ingestion confidence falls below this threshold.")
     scan_group.add_argument("--show-ingestion-summary", action="store_true", default=False, help="Print ingestion quality summary after parser normalization.")
 
-    enrich_group.add_argument("--offline", action="store_true", default=False, help="Run 100%% offline using local caches and supplied feed paths.")
+    enrich_group.add_argument("--offline", action=argparse.BooleanOptionalAction, default=False, help="Run 100%% offline using local caches and supplied feed paths.")
     enrich_group.add_argument("--no-kev", action="store_true", default=False, help="Disable KEV enrichment.")
     enrich_group.add_argument("--no-epss", action="store_true", default=False, help="Disable EPSS enrichment.")
     enrich_group.add_argument("--no-exploit", action="store_true", default=False, help="Disable Exploit-DB enrichment.")
@@ -626,7 +756,7 @@ def _configure_scan_parser(scan_parser: argparse.ArgumentParser) -> None:
     enrich_group.add_argument("--refresh-cache", action="store_true", default=False, help="Force cache refresh for feeds.")
     enrich_group.add_argument("--allow_regen", "--allow-regen", dest="allow_regen", action="store_true", default=False, help="Allow regeneration of cache meta and checksum if missing.")
 
-    output_group.add_argument("--template-dir", type=valid_existing_path, default=None, metavar="DIR", help="Custom Jinja2 reporting templates directory.")
+    output_group.add_argument("--template-dir", type=valid_existing_dir, default=None, metavar="DIR", help="Custom Jinja2 reporting templates directory.")
     output_group.add_argument("--output-dossier", type=str, default=None, metavar="PATH", help="Write Decision Defense Dossier (.md and .html).")
     output_group.add_argument("--output-html", type=str, default=None, metavar="PATH", help="Write HTML Decision Defense Dossier.")
     output_group.add_argument("--output", "-o", "--output-json", dest="output", metavar="FILE", default=None, help="Write JSON output to PATH.")
@@ -649,6 +779,27 @@ def _configure_scan_parser(scan_parser: argparse.ArgumentParser) -> None:
 def _validate_scan_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if getattr(args, "debug_path_policy", False):
         return
+
+    for attr_name, flag_name in (
+        ("db", "--db"),
+        ("assets", "--assets"),
+        ("decisions", "--decisions"),
+        ("output", "--output"),
+        ("output_csv", "--output-csv"),
+        ("output_md", "--output-md"),
+        ("output_md_technical", "--output-md-technical"),
+        ("output_runmanifest", "--output-runmanifest"),
+        ("output_all", "--output-all"),
+        ("output_dossier", "--output-dossier"),
+        ("output_html", "--output-html"),
+        ("template_dir", "--template-dir"),
+        ("exploit_db", "--exploit-db"),
+        ("kev_feed", "--kev-feed"),
+        ("epss_feed", "--epss-feed"),
+        ("nvd_source", "--nvd"),
+        ("osv", "--osv"),
+    ):
+        _validate_non_empty_subp_path(parser, args, attr_name, flag_name)
 
     files_list: list[Path] = []
     if getattr(args, "file", None) is not None:
@@ -774,8 +925,26 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     parser = argparse.ArgumentParser(
         prog=prog,
         description="VulnParse-Pin (vpp): Parse, enrich, prioritize, diff, and defend vulnerability triage decisions offline.",
-        formatter_class=_OctalAwareDefaultsHelpFormatter,
+        epilog=(
+            "Tip: 'vpp gui' is the default local browser workbench (zero extra dependencies; use 'vpp ui' for SSH/headless).\n"
+            "Run 'vpp init' to create workspace vpp.toml defaults (bypass on any command with '--no-config')."
+        ),
+        formatter_class=_GroupedSubcommandsHelpFormatter,
         allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--config",
+        dest="config",
+        default=None,
+        metavar="PATH",
+        help="Path to workspace vpp.toml configuration file.",
+    )
+    parser.add_argument(
+        "--no-config",
+        dest="no_config",
+        action="store_true",
+        default=False,
+        help="Disable automatic vpp.toml workspace config discovery.",
     )
     parser.add_argument(
         "--version",
@@ -785,7 +954,7 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
         version=f"%(prog)s {__version__}",
     )
 
-    subparsers = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    subparsers = parser.add_subparsers(title="Commands", dest="command", required=True, metavar="COMMAND")
 
     # 1. vpp scan
     scan_p = subparsers.add_parser(
@@ -810,7 +979,7 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     demo_p.add_argument("--no-ui", action="store_true", default=False, help="Do not launch Textual TUI after demo walkthrough.")
     demo_p.add_argument("--gui", action="store_true", default=False, help="Launch built-in local browser GUI (vpp gui) after demo walkthrough.")
     demo_p.add_argument("--output-dir", default="vpp_demo_output", metavar="DIR", help="Directory for exported demo artifacts.")
-    demo_p.add_argument("--template-dir", type=valid_existing_path, default=None, metavar="DIR", help="Custom Jinja2 reporting templates directory.")
+    demo_p.add_argument("--template-dir", type=valid_existing_dir, default=None, metavar="DIR", help="Custom Jinja2 reporting templates directory.")
 
     # 3. vpp diff
     diff_p = subparsers.add_parser(
@@ -828,7 +997,7 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     diff_p.add_argument("--decisions", type=valid_input_file_or_dir, default=None, metavar="PATH", help="Decisions registry YAML file or decisions.d/ overlay directory.")
     diff_p.add_argument("--assets", type=valid_input_file_or_dir, default=None, metavar="PATH", help="Optional assets.yaml file or assets.d/ directory when diffing two scan files on the fly.")
     diff_p.add_argument("--profile", choices=["default", "bod-26-04"], default=None, help="Triage profile override (defaults to stored run profile or 'default').")
-    diff_p.add_argument("--offline", action="store_true", default=False, help="Offline mode if ingesting scan files.")
+    diff_p.add_argument("--offline", action=argparse.BooleanOptionalAction, default=False, help="Offline mode if ingesting scan files.")
     diff_p.add_argument(
         "--re-enrich",
         action="store_true",
@@ -857,7 +1026,7 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     diff_p.add_argument("--output-md", default=None, metavar="PATH", help="Write Markdown diff report.")
     diff_p.add_argument("--output-pr-comment", default=None, metavar="PATH", help="Write concise PR comment Markdown.")
     diff_p.add_argument("--output-json", default=None, metavar="PATH", help="Write structured JSON diff report.")
-    diff_p.add_argument("--template-dir", type=valid_existing_path, default=None, metavar="DIR", help="Custom Jinja2 templates directory.")
+    diff_p.add_argument("--template-dir", type=valid_existing_dir, default=None, metavar="DIR", help="Custom Jinja2 templates directory.")
 
     # 4. vpp ui
     ui_p = subparsers.add_parser(
@@ -872,7 +1041,7 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     ui_p.add_argument("--assets", type=valid_input_file_or_dir, default=None, metavar="PATH", help="Optional assets.yaml file or assets.d/ directory for inline decisions and asset context.")
     ui_p.add_argument("--decisions", type=valid_input_file_or_dir, default=None, metavar="PATH", help="Optional decisions.yaml file or decisions.d/ directory for interactive deferrals.")
     ui_p.add_argument("--output-dir", default=".", metavar="DIR", help="Directory for dossier exports triggered inside UI.")
-    ui_p.add_argument("--template-dir", type=valid_existing_path, default=None, metavar="DIR", help="Custom Jinja2 templates directory.")
+    ui_p.add_argument("--template-dir", type=valid_existing_dir, default=None, metavar="DIR", help="Custom Jinja2 templates directory.")
 
     # 5. vpp export
     export_p = subparsers.add_parser(
@@ -889,7 +1058,8 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     export_p.add_argument("--decisions", type=valid_input_file_or_dir, default=None, metavar="PATH", help="Optional decisions.yaml file or decisions.d/ directory for deferral/assumption evaluation during diff-aware exports.")
     export_p.add_argument(
         "--format",
-        required=True,
+        required=False,
+        default=None,
         choices=[
             "dossier-md",
             "dossier-html",
@@ -903,10 +1073,10 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
             "csv",
             "json",
         ],
-        help="Export artifact format.",
+        help="Export artifact format (defaults to vpp.toml default_export_format when configured).",
     )
     export_p.add_argument("--output", "-o", default=None, metavar="PATH", help="Output file or directory path.")
-    export_p.add_argument("--template-dir", type=valid_existing_path, default=None, metavar="DIR", help="Custom Jinja2 templates directory.")
+    export_p.add_argument("--template-dir", type=valid_existing_dir, default=None, metavar="DIR", help="Custom Jinja2 templates directory.")
     export_p.add_argument("--csv-profile", choices=["full", "analyst", "audit"], default="full", help="CSV export profile.")
     export_p.add_argument("--overlay-mode", choices=["flatten", "namespace"], default="namespace", help="JSON presentation mode.")
     export_p.add_argument("--pretty-print", "-pp", action="store_true", default=False, help="Pretty-print JSON output.")
@@ -934,7 +1104,7 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
         metavar="URL",
         help="Optional HTTPS webhook endpoint to dispatch the generated handoff payload (blocked by --offline).",
     )
-    export_p.add_argument("--offline", action="store_true", default=False, help="Enforce offline execution (blocks outbound --webhook-url dispatch).")
+    export_p.add_argument("--offline", action=argparse.BooleanOptionalAction, default=False, help="Enforce offline execution (blocks outbound --webhook-url dispatch).")
     export_p.add_argument("--no-record-handoff", action="store_true", default=False, help="Do not persist generated handoff or ledger event into DuckDB.")
 
     # 6. vpp verify
@@ -971,12 +1141,13 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
         allow_abbrev=False,
     )
     _add_common_runtime_options(defer_p)
-    defer_p.add_argument("--asset", dest="asset_pattern", required=True, metavar="PATTERN", help="Asset ID or glob pattern.")
+    defer_p.add_argument("--non-interactive", action="store_true", default=False, help="Disable interactive TTY prompts and fail closed with exit code 2 if required flags are omitted.")
+    defer_p.add_argument("--asset", dest="asset_pattern", required=False, default=None, metavar="PATTERN", help="Asset ID or glob pattern.")
     defer_p.add_argument("--asset-id", dest="asset_id", default=None, metavar="ASSET_ID", help="Optional exact canonical asset_id pinned on the decision entry and verified against --triage-manifest scope.")
-    defer_p.add_argument("--id", dest="cve_or_rule_id", required=True, metavar="CVE_OR_RULE", help="CVE ID or scanner rule/template ID.")
-    defer_p.add_argument("--status", required=True, choices=["deferred", "accepted", "mitigated"], help="Decision status.")
-    defer_p.add_argument("--rationale", required=True, metavar="TEXT", help="Audit-defensible rationale.")
-    defer_p.add_argument("--owner", required=True, metavar="NAME", help="Responsible owner.")
+    defer_p.add_argument("--id", dest="cve_or_rule_id", required=False, default=None, metavar="CVE_OR_RULE", help="CVE ID or scanner rule/template ID.")
+    defer_p.add_argument("--status", required=False, default=None, choices=["deferred", "accepted", "mitigated"], help="Decision status.")
+    defer_p.add_argument("--rationale", required=False, default=None, metavar="TEXT", help="Audit-defensible rationale.")
+    defer_p.add_argument("--owner", required=False, default=None, metavar="NAME", help="Responsible owner.")
     defer_p.add_argument("--expires", dest="expires_at", type=valid_iso_date, default=None, metavar="YYYY-MM-DD", help="Expiration date (YYYY-MM-DD or ISO-8601).")
     defer_p.add_argument("--in-kev", dest="in_kev", type=parse_tri_bool, default=None, metavar="true|false", help="Assumption: CVE is/is not in CISA KEV.")
     defer_p.add_argument("--max-epss", dest="max_epss", type=float, default=None, metavar="FLOAT", help="Assumption: maximum EPSS score [0.0-1.0].")
@@ -1009,7 +1180,7 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
         default="all",
         help="Specific feed to inspect or sync.",
     )
-    intel_p.add_argument("--offline", action="store_true", default=False, help="Strict offline mode: block all network refreshes.")
+    intel_p.add_argument("--offline", action=argparse.BooleanOptionalAction, default=False, help="Strict offline mode: block all network refreshes.")
     intel_p.add_argument("--refresh", action="store_true", default=False, help="Force feed refresh during sync.")
     intel_p.add_argument("--allow-regen", "--allow_regen", dest="allow_regen", action="store_true", default=False, help="Allow local checksum regeneration if missing.")
     intel_p.add_argument("--kev-feed", default=None, metavar="PATH_OR_URL", help="Custom KEV source.")
@@ -1138,7 +1309,7 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     gui_p.add_argument("--assets", default=None, metavar="PATH", help="Optional assets.yaml file or assets.d/ directory for inventory audit and Shadow-IT promotion.")
     gui_p.add_argument("--decisions", default=None, metavar="PATH", help="Optional decisions.yaml file or decisions.d/ directory for write-gated GUI deferrals.")
     gui_p.add_argument("--workspace-root", default=None, metavar="DIR", help="Explicit workspace root directory for PFH path confinement.")
-    gui_p.add_argument("--template-dir", type=valid_existing_path, default=None, metavar="DIR", help="Custom Jinja2 reporting templates directory.")
+    gui_p.add_argument("--template-dir", type=valid_existing_dir, default=None, metavar="DIR", help="Custom Jinja2 reporting templates directory.")
 
     # 12. vpp assets
     assets_p = subparsers.add_parser(
@@ -1300,6 +1471,47 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     triage_verify_p.add_argument("--fail-on", choices=["tamper", "suspicious", "inconclusive"], default="tamper", help="Policy gate mode (exit 1 on tamper, exit 2 on verdict policy breach).")
     triage_verify_p.add_argument("--db", default=None, metavar="PATH", help="Optional DuckDB workspace path to record VERIFIED status and ledger event.")
 
+    # 15. vpp init
+    init_p = subparsers.add_parser(
+        "init",
+        help="Initialize or validate a workspace vpp.toml and starter assets/decisions overlays.",
+        formatter_class=_OctalAwareDefaultsHelpFormatter,
+        allow_abbrev=False,
+    )
+    _add_common_runtime_options(init_p)
+    init_p.add_argument("--check", action="store_true", default=False, help="Read-only validation of existing vpp.toml and referenced paths.")
+    init_p.add_argument("--non-interactive", action="store_true", default=False, help="Run non-interactively without TTY prompts.")
+    init_p.add_argument("--persona", choices=["sysadmin", "msp", "devsecops", "fceb"], default=None, help="Persona defaults preset (sysadmin, msp, devsecops, fceb).")
+    init_p.add_argument("--dir", dest="target_dir", default=None, metavar="DIR", help="Target workspace directory (default: current working directory).")
+    init_p.add_argument("--db", default=None, metavar="PATH", help="Relative DuckDB workspace path (default: .vpp.db).")
+    init_p.add_argument("--assets", default=None, metavar="PATH", help="Relative assets layout path (assets.d or assets.yaml).")
+    init_p.add_argument("--decisions", default=None, metavar="PATH", help="Relative decisions layout path (decisions.d or decisions.yaml).")
+    init_p.add_argument("--profile", choices=["default", "bod-26-04"], default=None, help="Default triage decision profile.")
+    init_p.add_argument("--ml-mode", choices=["off", "shadow", "active"], default=None, help="Default ML mode (off, shadow, active).")
+    init_p.add_argument("--offline", action="store_true", default=False, help="Set offline = true as default in vpp.toml.")
+    init_p.add_argument("--intel-cache-dir", default=None, metavar="DIR", help="Optional relative local threat-intel cache directory.")
+    init_p.add_argument("--output-dir", default=None, metavar="DIR", help="Relative default export output directory (default: reports).")
+    init_p.add_argument(
+        "--default-export-format",
+        choices=sorted(ALLOWED_EXPORT_FORMATS),
+        default=None,
+        help="Default format for 'vpp export' when --format is omitted.",
+    )
+    init_p.add_argument("--gui-port", type=int, default=None, metavar="PORT", help="Default loopback HTTP listen port for 'vpp gui' (0..65535).")
+    init_p.add_argument("--force", action="store_true", default=False, help="Overwrite existing vpp.toml and starter files.")
+    init_p.add_argument("--json", dest="json_output", action="store_true", default=False, help="Emit init/check result as JSON.")
+
+    # 16. vpp config
+    config_p = subparsers.add_parser(
+        "config",
+        help="Inspect effective workspace configuration and per-setting provenance.",
+        formatter_class=_OctalAwareDefaultsHelpFormatter,
+        allow_abbrev=False,
+    )
+    _add_common_runtime_options(config_p)
+    config_p.add_argument("action", nargs="?", choices=["show"], default="show", help="Config action: show.")
+    config_p.add_argument("--json", dest="json_output", action="store_true", default=False, help="Emit effective config and provenance as JSON.")
+
     return parser, {
         "scan": scan_p,
         "demo": demo_p,
@@ -1315,12 +1527,24 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
         "assets": assets_p,
         "simulate": sim_p,
         "triage": triage_p,
+        "init": init_p,
+        "config": config_p,
     }
 
 
 def _validate_export_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if getattr(args, "debug_path_policy", False):
         return
+    if not getattr(args, "format", None):
+        parser.error("the following arguments are required: --format")
+    for attr_name, flag_name in (
+        ("db", "--db"),
+        ("output", "--output"),
+        ("template_dir", "--template-dir"),
+        ("assets", "--assets"),
+        ("decisions", "--decisions"),
+    ):
+        _validate_non_empty_subp_path(parser, args, attr_name, flag_name)
     if args.confirm_unsafe_csv and not args.no_csv_sanitize:
         parser.error("--confirm-unsafe-csv has no effect without --no-csv-sanitize.")
     if args.no_csv_sanitize and args.format != "csv":
@@ -1380,27 +1604,48 @@ def _validate_export_args(parser: argparse.ArgumentParser, args: argparse.Namesp
 def _validate_intel_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if getattr(args, "debug_path_policy", False):
         return
-    if getattr(args, "ghsa", None) is not None and not str(args.ghsa).strip():
-        parser.error("--ghsa path must not be empty or whitespace.")
-    if getattr(args, "osv", None) is not None and not str(args.osv).strip():
-        parser.error("--osv path must not be empty or whitespace.")
-    if getattr(args, "nvd_source", None) is not None and not str(args.nvd_source).strip():
-        parser.error("--nvd path must not be empty or whitespace.")
-    if getattr(args, "vulncheck_kev", None) is not None:
-        vc_path = str(args.vulncheck_kev).strip()
-        if not vc_path or "\x00" in vc_path:
-            parser.error("--vulncheck-kev path must not be empty or whitespace.")
-        args.vulncheck_kev = vc_path
-    if getattr(args, "euvd", None) is not None:
-        euvd_path = str(args.euvd).strip()
-        if not euvd_path or "\x00" in euvd_path:
-            parser.error("--euvd path must not be empty or whitespace.")
-        args.euvd = euvd_path
+    for attr_name, flag_name in (
+        ("kev_feed", "--kev-feed"),
+        ("epss_feed", "--epss-feed"),
+        ("exploit_db", "--exploit-db"),
+        ("nvd_source", "--nvd"),
+        ("ghsa", "--ghsa"),
+        ("osv", "--osv"),
+        ("vulncheck_kev", "--vulncheck-kev"),
+        ("euvd", "--euvd"),
+    ):
+        _validate_non_empty_subp_path(parser, args, attr_name, flag_name)
     if getattr(args, "vulncheck_token_env", None) is not None:
         env_name = str(args.vulncheck_token_env).strip()
         if not env_name or not _ENV_VAR_NAME_RE.fullmatch(env_name):
             parser.error("--vulncheck-token-env must be a valid environment variable name (never a raw credential).")
         args.vulncheck_token_env = env_name
+
+    feed_flag_allowlist = (
+        ("vulncheck_kev", "--vulncheck-kev", ("all", "vulncheck")),
+        ("vulncheck_online", "--vulncheck-online", ("all", "vulncheck")),
+        ("euvd", "--euvd", ("all", "euvd")),
+        ("euvd_online", "--euvd-online", ("all", "euvd")),
+        ("nvd_source", "--nvd", ("all", "nvd")),
+        ("ghsa", "--ghsa", ("all", "ghsa")),
+        ("osv", "--osv", ("all", "osv")),
+        ("kev_feed", "--kev-feed", ("all", "kev")),
+        ("epss_feed", "--epss-feed", ("all", "epss")),
+        ("exploit_db", "--exploit-db", ("all", "exploit_db")),
+    )
+    for attr_name, flag_name, allowed_feeds in feed_flag_allowlist:
+        val = getattr(args, attr_name, None)
+        if val is not None and val is not False and args.feed not in allowed_feeds:
+            allowed_desc = " or ".join(f"--feed {f}" for f in allowed_feeds)
+            parser.error(f"{flag_name} only applies to {allowed_desc}, not --feed {args.feed}.")
+    if (
+        "vulncheck_token_env" in getattr(args, "_explicit_cli_dests", ())
+        and args.feed not in ("all", "vulncheck")
+    ):
+        parser.error(
+            f"--vulncheck-token-env only applies to --feed all or --feed vulncheck, not --feed {args.feed}."
+        )
+
     if args.action == "status":
         if getattr(args, "vulncheck_kev", None) or getattr(args, "euvd", None):
             parser.error("--vulncheck-kev and --euvd are only supported with 'vpp intel sync' / 'vpp intel refresh'.")
@@ -1422,6 +1667,296 @@ def _validate_intel_args(parser: argparse.ArgumentParser, args: argparse.Namespa
             args.years = _validate_years_spec(args.years)
         except ValueError as exc:
             parser.error(str(exc))
+
+
+def _collect_explicit_cli_dests(
+    pre_sep_tokens: Sequence[str],
+    root_parser: argparse.ArgumentParser,
+    subparsers_map: dict[str, argparse.ArgumentParser],
+    parsed_args: argparse.Namespace,
+) -> frozenset[str]:
+    """Record explicit CLI option destinations from pre-``--`` argv tokens without matching option values."""
+    opt_actions: dict[str, argparse.Action] = dict(getattr(root_parser, "_option_string_actions", {}))
+    cmd = getattr(parsed_args, "command", None)
+    chosen_subp = subparsers_map.get(str(cmd or ""))
+    if chosen_subp is not None:
+        opt_actions.update(getattr(chosen_subp, "_option_string_actions", {}))
+        if cmd == "triage":
+            t_act = getattr(parsed_args, "triage_action", None)
+            if t_act:
+                for act in chosen_subp._actions:
+                    if isinstance(act, argparse._SubParsersAction):
+                        nested = (act.choices or {}).get(str(t_act))
+                        if isinstance(nested, argparse.ArgumentParser):
+                            opt_actions.update(getattr(nested, "_option_string_actions", {}))
+
+    explicit: set[str] = set()
+    i = 0
+    n = len(pre_sep_tokens)
+    while i < n:
+        tok = pre_sep_tokens[i]
+        if tok == "--":
+            break
+        if tok.startswith("-") and tok != "-":
+            if "=" in tok:
+                opt_name = tok.split("=", 1)[0]
+                act = opt_actions.get(opt_name)
+                if act is not None and act.dest and act.dest != argparse.SUPPRESS:
+                    explicit.add(act.dest)
+                i += 1
+                continue
+            act = opt_actions.get(tok)
+            if act is not None:
+                if act.dest and act.dest != argparse.SUPPRESS:
+                    explicit.add(act.dest)
+                if act.nargs == 0:
+                    i += 1
+                elif act.nargs is None:
+                    i += 2
+                elif isinstance(act.nargs, int):
+                    i += 1 + act.nargs
+                elif act.nargs == "?":
+                    if (
+                        i + 1 < n
+                        and pre_sep_tokens[i + 1] not in opt_actions
+                        and not pre_sep_tokens[i + 1].startswith("-")
+                    ):
+                        i += 2
+                    else:
+                        i += 1
+                elif act.nargs in (argparse.ZERO_OR_MORE, argparse.ONE_OR_MORE):
+                    i += 1
+                    while i < n and not pre_sep_tokens[i].startswith("-"):
+                        i += 1
+                else:
+                    i += 1
+                continue
+            if len(tok) > 2 and not tok.startswith("--"):
+                short_prefix = tok[:2]
+                short_act = opt_actions.get(short_prefix)
+                if short_act is not None and short_act.nargs != 0:
+                    if short_act.dest and short_act.dest != argparse.SUPPRESS:
+                        explicit.add(short_act.dest)
+                    i += 1
+                    continue
+                cluster_chars = tok[1:]
+                if all(
+                    (f"-{ch}" in opt_actions and opt_actions[f"-{ch}"].nargs == 0)
+                    for ch in cluster_chars
+                ):
+                    for ch in cluster_chars:
+                        c_act = opt_actions[f"-{ch}"]
+                        if c_act.dest and c_act.dest != argparse.SUPPRESS:
+                            explicit.add(c_act.dest)
+                    i += 1
+                    continue
+        i += 1
+    return frozenset(explicit)
+
+
+def _is_loopback_bind_host(host: Any) -> bool:
+    raw = str(host or "").strip().lower()
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    return raw in ("127.0.0.1", "localhost", "::1")
+
+
+def _is_existing_regular_non_symlink_file(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode)
+
+
+def _extract_effective_config_values(
+    args: argparse.Namespace,
+    *,
+    applied_toml_keys: Optional[frozenset[str]] = None,
+) -> dict[str, Any]:
+    cmd = getattr(args, "command", None)
+    if cmd == "config":
+        return {}
+    explicit: frozenset[str] = getattr(args, "_explicit_cli_dests", frozenset())
+    eff: dict[str, Any] = {}
+    for key, attr in (
+        ("db", "db"),
+        ("assets", "assets"),
+        ("decisions", "decisions"),
+        ("vex", "vex"),
+        ("profile", "profile"),
+        ("ml_mode", "ml_mode"),
+        ("offline", "offline"),
+        ("intel_cache_dir", "intel_cache_dir"),
+        ("default_export_format", "format"),
+        ("gui_port", "port"),
+    ):
+        if attr == "port" and cmd != "gui":
+            continue
+        if hasattr(args, attr):
+            val = getattr(args, attr)
+            if key == "vex" and val is None:
+                eff[key] = []
+            else:
+                eff[key] = val
+    if hasattr(args, "output_dir") and getattr(args, "output_dir") is not None:
+        eff["output_dir"] = getattr(args, "output_dir")
+    elif (
+        cmd == "export"
+        and "output" not in explicit
+        and (applied_toml_keys is None or "output_dir" in applied_toml_keys)
+        and getattr(args, "_workspace_output_dir", None) is not None
+    ):
+        eff["output_dir"] = getattr(args, "_workspace_output_dir")
+    return eff
+
+
+def _apply_workspace_config_defaults(args: argparse.Namespace) -> None:
+    """
+    Discover `vpp.toml` and apply validated operational defaults with strict precedence:
+    Explicit CLI Flag > vpp.toml > Built-in Default.
+    """
+    explicit_config = getattr(args, "config", None)
+    no_config = bool(getattr(args, "no_config", False))
+    args.config = explicit_config
+    args.no_config = no_config
+
+    # Unconditionally fail closed if both --config and --no-config were passed
+    if no_config and explicit_config is not None:
+        discover_workspace_config(explicit_path=explicit_config, no_config=no_config)
+
+    cmd = getattr(args, "command", None)
+    explicit: frozenset[str] = getattr(args, "_explicit_cli_dests", frozenset())
+
+    workspace_cfg: Optional[WorkspaceConfig] = None
+    if not getattr(args, "debug_path_policy", False) and not no_config and cmd != "init":
+        workspace_cfg = discover_and_load_workspace_config(
+            explicit_path=explicit_config,
+            no_config=no_config,
+        )
+
+    args._workspace_config = workspace_cfg
+    args._workspace_config_path = workspace_cfg.config_path if workspace_cfg is not None else None
+    args._workspace_output_dir = workspace_cfg.output_dir if workspace_cfg is not None else None
+    args._workspace_db_hint = workspace_cfg.db if workspace_cfg is not None else None
+
+    applied_toml_keys: set[str] = set()
+
+    if not hasattr(args, "intel_cache_dir"):
+        args.intel_cache_dir = workspace_cfg.intel_cache_dir if workspace_cfg is not None else None
+        if workspace_cfg is not None and workspace_cfg.intel_cache_dir is not None:
+            applied_toml_keys.add("intel_cache_dir")
+    elif (
+        workspace_cfg is not None
+        and workspace_cfg.intel_cache_dir is not None
+        and "intel_cache_dir" not in explicit
+    ):
+        args.intel_cache_dir = workspace_cfg.intel_cache_dir
+        applied_toml_keys.add("intel_cache_dir")
+
+    if workspace_cfg is not None:
+        if workspace_cfg.db is not None and "db" not in explicit:
+            if cmd in ("scan", "diff", "export", "ui", "gui", "ml", "mcp", "assets", "simulate"):
+                args.db = str(workspace_cfg.db)
+                applied_toml_keys.add("db")
+            elif cmd == "triage":
+                t_act = getattr(args, "triage_action", None)
+                if t_act == "plan":
+                    args.db = str(workspace_cfg.db)
+                    applied_toml_keys.add("db")
+                elif t_act == "pack":
+                    plan_raw = str(getattr(args, "plan", "") or "").strip()
+                    if (
+                        plan_raw
+                        and "\x00" not in plan_raw
+                        and _TRIAGE_ID_RE.fullmatch(plan_raw) is not None
+                        and not os.path.lexists(str(Path(plan_raw).expanduser()))
+                        and _is_existing_regular_non_symlink_file(workspace_cfg.db)
+                    ):
+                        args.db = str(workspace_cfg.db)
+                        applied_toml_keys.add("db")
+            elif cmd == "defer":
+                is_frag = bool(
+                    getattr(args, "output_fragment", None) or getattr(args, "fragment_dir", None)
+                )
+                if not is_frag and _is_existing_regular_non_symlink_file(workspace_cfg.db):
+                    args.db = str(workspace_cfg.db)
+                    applied_toml_keys.add("db")
+
+        if workspace_cfg.assets is not None and "assets" not in explicit:
+            if cmd in ("scan", "diff", "ui", "gui", "export", "mcp", "assets"):
+                args.assets = workspace_cfg.assets
+                applied_toml_keys.add("assets")
+
+        if workspace_cfg.decisions is not None and "decisions" not in explicit:
+            if cmd in ("scan", "diff", "ui", "gui", "export", "mcp"):
+                args.decisions = workspace_cfg.decisions
+                applied_toml_keys.add("decisions")
+            elif cmd == "defer":
+                is_frag = bool(
+                    getattr(args, "output_fragment", None) or getattr(args, "fragment_dir", None)
+                )
+                if not is_frag:
+                    args.decisions = str(workspace_cfg.decisions)
+                    applied_toml_keys.add("decisions")
+
+        if workspace_cfg.vex and "vex" not in explicit:
+            if cmd == "scan":
+                args.vex = [str(p) for p in workspace_cfg.vex]
+                applied_toml_keys.add("vex")
+
+        if workspace_cfg.profile is not None and "profile" not in explicit:
+            if cmd in ("scan", "diff"):
+                args.profile = workspace_cfg.profile
+                applied_toml_keys.add("profile")
+
+        if workspace_cfg.ml_mode is not None and "ml_mode" not in explicit:
+            if cmd == "scan" or (cmd == "triage" and getattr(args, "triage_action", None) == "plan"):
+                args.ml_mode = workspace_cfg.ml_mode
+                applied_toml_keys.add("ml_mode")
+
+        if workspace_cfg.offline is not None and "offline" not in explicit:
+            if cmd in ("scan", "diff", "export", "intel"):
+                args.offline = bool(workspace_cfg.offline)
+                applied_toml_keys.add("offline")
+
+        if workspace_cfg.output_dir is not None and "output_dir" not in explicit:
+            if cmd == "ui":
+                args.output_dir = str(workspace_cfg.output_dir)
+                applied_toml_keys.add("output_dir")
+            elif cmd == "triage" and getattr(args, "triage_action", None) in ("plan", "pack"):
+                args.output_dir = str(workspace_cfg.output_dir)
+                applied_toml_keys.add("output_dir")
+            elif cmd == "export" and "output" not in explicit:
+                applied_toml_keys.add("output_dir")
+
+        if workspace_cfg.default_export_format is not None and "format" not in explicit:
+            if cmd == "export":
+                args.format = workspace_cfg.default_export_format
+                applied_toml_keys.add("default_export_format")
+
+        if workspace_cfg.gui_port is not None and "port" not in explicit:
+            if cmd == "gui" and _is_loopback_bind_host(getattr(args, "host", "127.0.0.1")):
+                args.port = workspace_cfg.gui_port
+                applied_toml_keys.add("gui_port")
+
+    # For `vpp config show`, default applied_toml_keys to workspace_cfg.configured_keys;
+    # for operational subcommands, report only keys actually applied to this command.
+    provenance_applied = None if cmd == "config" else frozenset(applied_toml_keys)
+    provenance_explicit = (
+        frozenset(d for d in explicit if d != "port")
+        if cmd != "gui"
+        else explicit
+    )
+    args._config_provenance = build_effective_config_provenance(
+        workspace_cfg=workspace_cfg,
+        cli_explicit_dests=provenance_explicit,
+        effective_values=_extract_effective_config_values(
+            args,
+            applied_toml_keys=frozenset(applied_toml_keys),
+        ),
+        applied_toml_keys=provenance_applied,
+    )
 
 
 def get_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -1452,8 +1987,19 @@ def get_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             _relax_for_debug(subparser)
 
     args = parser.parse_args(rewritten)
+    args._explicit_cli_dests = _collect_explicit_cli_dests(
+        rewritten_pre_sep,
+        parser,
+        subparsers_map,
+        args,
+    )
+    _apply_workspace_config_defaults(args)
 
-    if getattr(args, "enforce_root_read", False) and not getattr(args, "portable", False) and not _env_is_portable():
+    if (
+        getattr(args, "enforce_root_read", False)
+        and not bool(getattr(args, "portable", None))
+        and not _env_is_portable()
+    ):
         print(
             "[WARNING] --enforce-root-read without --portable (-P) restricts reads to the OS user data "
             "directory; pass --portable (-P) to allow reading files under the current working directory.",
@@ -1465,12 +2011,22 @@ def get_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         attr_name: str,
         flag_name: str,
     ) -> None:
-        raw_val = getattr(args, attr_name, None)
-        if raw_val is not None:
-            cleaned = str(raw_val).strip()
-            if not cleaned or "\x00" in cleaned:
-                subp.error(f"{flag_name} must be a non-empty path without NUL bytes.")
-            setattr(args, attr_name, Path(cleaned) if isinstance(raw_val, Path) else cleaned)
+        _validate_non_empty_subp_path(subp, args, attr_name, flag_name)
+
+    if not getattr(args, "debug_path_policy", False):
+        active_subp = subparsers_map.get(getattr(args, "command", ""), parser)
+        _validate_non_empty_cli_path(active_subp, "log_file", "--log-file")
+        for rid_attr, rid_flag in (("run_id", "--run-id"), ("baseline_run_id", "--baseline-run-id")):
+            raw_rid = getattr(args, rid_attr, None)
+            if raw_rid is not None:
+                rid_str = str(raw_rid)
+                if not rid_str.strip() or any(
+                    ord(ch) < 0x20 or (0x7F <= ord(ch) <= 0x9F) for ch in rid_str
+                ):
+                    active_subp.error(
+                        f"{rid_flag} must be a non-empty identifier without NUL or control characters."
+                    )
+                setattr(args, rid_attr, rid_str.strip())
 
     if args.command == "scan":
         _validate_scan_args(subparsers_map["scan"], args)
@@ -1543,6 +2099,13 @@ def get_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             mcp_subp = subparsers_map["mcp"]
             if args.port < 0 or args.port > 65535:
                 mcp_subp.error("--port must be between 0 and 65535.")
+            if getattr(args, "auth_token_env", None) is not None:
+                env_name = str(args.auth_token_env).strip()
+                if not env_name or not _ENV_VAR_NAME_RE.fullmatch(env_name):
+                    mcp_subp.error(
+                        "--auth-token-env must be a valid environment variable name (never a raw token value)."
+                    )
+                args.auth_token_env = env_name
             for attr_name, flag_name in (
                 ("db", "--db"),
                 ("decisions", "--decisions"),
@@ -1563,6 +2126,13 @@ def get_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             gui_subp = subparsers_map["gui"]
             if args.port < 0 or args.port > 65535:
                 gui_subp.error("--port must be between 0 and 65535.")
+            if getattr(args, "auth_token_env", None) is not None:
+                env_name = str(args.auth_token_env).strip()
+                if not env_name or not _ENV_VAR_NAME_RE.fullmatch(env_name):
+                    gui_subp.error(
+                        "--auth-token-env must be a valid environment variable name (never a raw token value)."
+                    )
+                args.auth_token_env = env_name
             for attr_name, flag_name in (
                 ("db", "--db"),
                 ("decisions", "--decisions"),
@@ -1620,76 +2190,90 @@ def get_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                         f"Invalid --column-map '{raw_map}': expected FIELD=HEADER."
                     )
     elif args.command == "demo":
-        if getattr(args, "gui", False) and getattr(args, "no_ui", False):
-            subparsers_map["demo"].error("--gui cannot be combined with --no-ui.")
-        if is_legacy_demo:
-            demo_openvas_path, demo_nmap_path = _resolve_demo_inputs()
-            if demo_openvas_path is None or demo_nmap_path is None:
-                subparsers_map["demo"].error(
-                    "--demo: required demo samples not found. Expected OpenVAS fixture at "
-                    "packaged resource 'openvas_updated_test.xml' and packaged Nmap context "
-                    "sample 'base_test_nmap.xml'."
-                )
-            if not os.access(demo_openvas_path, os.R_OK):
-                subparsers_map["demo"].error(f"--demo: OpenVAS sample file is not readable: {demo_openvas_path}")
-            if not os.access(demo_nmap_path, os.R_OK):
-                subparsers_map["demo"].error(f"--demo: Nmap sample file is not readable: {demo_nmap_path}")
+        if not getattr(args, "debug_path_policy", False):
+            demo_subp = subparsers_map["demo"]
+            for attr_name, flag_name in (
+                ("db", "--db"),
+                ("output_dir", "--output-dir"),
+                ("template_dir", "--template-dir"),
+            ):
+                _validate_non_empty_cli_path(demo_subp, attr_name, flag_name)
+            if getattr(args, "gui", False) and getattr(args, "no_ui", False):
+                demo_subp.error("--gui cannot be combined with --no-ui.")
+            if is_legacy_demo:
+                demo_openvas_path, demo_nmap_path = _resolve_demo_inputs()
+                if demo_openvas_path is None or demo_nmap_path is None:
+                    demo_subp.error(
+                        "--demo: required demo samples not found. Expected OpenVAS fixture at "
+                        "packaged resource 'openvas_updated_test.xml' and packaged Nmap context "
+                        "sample 'base_test_nmap.xml'."
+                    )
+                if not os.access(demo_openvas_path, os.R_OK):
+                    demo_subp.error(f"--demo: OpenVAS sample file is not readable: {demo_openvas_path}")
+                if not os.access(demo_nmap_path, os.R_OK):
+                    demo_subp.error(f"--demo: Nmap sample file is not readable: {demo_nmap_path}")
 
-            args.demo = True
-            args.file = demo_openvas_path
-            args.nmap_ctx = demo_nmap_path
-            args.ghsa = "online"
-            args.ghsa_budget = 25
-            args.output_all = "demo_output"
-            args.output_runmanifest = "demo_runmanifest.json"
-            args._legacy_demo = True
+                args.demo = True
+                args.file = demo_openvas_path
+                args.nmap_ctx = demo_nmap_path
+                args.ghsa = "online"
+                args.ghsa_budget = 25
+                args.output_all = "demo_output"
+                args.output_runmanifest = "demo_runmanifest.json"
+                args._legacy_demo = True
     elif args.command == "defer":
-        defer_subp = subparsers_map["defer"]
-        if args.max_epss is not None and (not math.isfinite(args.max_epss) or not (0.0 <= args.max_epss <= 1.0)):
-            defer_subp.error("--max-epss must be between 0.0 and 1.0")
-        if args.max_epss_percentile is not None and (
-            not math.isfinite(args.max_epss_percentile) or not (0.0 <= args.max_epss_percentile <= 1.0)
-        ):
-            defer_subp.error("--max-epss-percentile must be between 0.0 and 1.0")
-        if args.max_cvss is not None and (not math.isfinite(args.max_cvss) or not (0.0 <= args.max_cvss <= 10.0)):
-            defer_subp.error("--max-cvss must be between 0.0 and 10.0")
-        _validate_non_empty_cli_path(defer_subp, "decisions", "--decisions")
-        _validate_non_empty_cli_path(defer_subp, "db", "--db")
-        _validate_non_empty_cli_path(defer_subp, "triage_manifest", "--triage-manifest")
-        if getattr(args, "asset_id", None) is not None:
-            aid_clean = str(args.asset_id).strip()
-            if not aid_clean or "\x00" in aid_clean:
-                defer_subp.error("--asset-id must be a non-empty asset identifier without NUL bytes.")
-            args.asset_id = aid_clean
-        if getattr(args, "triage_hmac_env", None) is not None:
-            env_name = str(args.triage_hmac_env).strip()
-            if not env_name or not _ENV_VAR_NAME_RE.fullmatch(env_name):
-                defer_subp.error("--triage-hmac-env must be a valid environment variable name.")
-            args.triage_hmac_env = env_name
-        if getattr(args, "output_fragment", None) is not None:
-            out_frag = str(args.output_fragment).strip()
-            if not out_frag or "\x00" in out_frag:
-                defer_subp.error("--output-fragment must be a non-empty path without NUL bytes.")
-            args.output_fragment = out_frag
-        if getattr(args, "fragment_dir", None) is not None:
-            frag_dir = str(args.fragment_dir).strip()
-            if not frag_dir or "\x00" in frag_dir:
-                defer_subp.error("--fragment-dir must be a non-empty directory path without NUL bytes.")
-            args.fragment_dir = frag_dir
-        if getattr(args, "output_fragment", None) and getattr(args, "fragment_dir", None):
-            defer_subp.error("--output-fragment and --fragment-dir are mutually exclusive.")
-        if getattr(args, "expected_sha256", None) is not None:
-            exp_sha = str(args.expected_sha256).strip()
-            if not exp_sha or "\x00" in exp_sha or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in exp_sha):
-                defer_subp.error(
-                    "--expected-sha256 must be a 64-character hex SHA-256 digest (optional 'sha256:' prefix)."
-                )
-            cleaned_sha = exp_sha[7:] if exp_sha.lower().startswith("sha256:") else exp_sha
-            if not re.fullmatch(r"[0-9a-fA-F]{64}", cleaned_sha):
-                defer_subp.error(
-                    "--expected-sha256 must be a 64-character hex SHA-256 digest (optional 'sha256:' prefix)."
-                )
-            args.expected_sha256 = f"sha256:{cleaned_sha.lower()}"
+        if not getattr(args, "debug_path_policy", False):
+            defer_subp = subparsers_map["defer"]
+            if args.max_epss is not None and (not math.isfinite(args.max_epss) or not (0.0 <= args.max_epss <= 1.0)):
+                defer_subp.error("--max-epss must be between 0.0 and 1.0")
+            if args.max_epss_percentile is not None and (
+                not math.isfinite(args.max_epss_percentile) or not (0.0 <= args.max_epss_percentile <= 1.0)
+            ):
+                defer_subp.error("--max-epss-percentile must be between 0.0 and 1.0")
+            if args.max_cvss is not None and (not math.isfinite(args.max_cvss) or not (0.0 <= args.max_cvss <= 10.0)):
+                defer_subp.error("--max-cvss must be between 0.0 and 10.0")
+            _validate_non_empty_cli_path(defer_subp, "decisions", "--decisions")
+            _validate_non_empty_cli_path(defer_subp, "db", "--db")
+            _validate_non_empty_cli_path(defer_subp, "triage_manifest", "--triage-manifest")
+            if getattr(args, "asset_id", None) is not None:
+                aid_clean = str(args.asset_id).strip()
+                if not aid_clean or "\x00" in aid_clean:
+                    defer_subp.error("--asset-id must be a non-empty asset identifier without NUL bytes.")
+                args.asset_id = aid_clean
+            if getattr(args, "triage_hmac_env", None) is not None:
+                env_name = str(args.triage_hmac_env).strip()
+                if not env_name or not _ENV_VAR_NAME_RE.fullmatch(env_name):
+                    defer_subp.error("--triage-hmac-env must be a valid environment variable name.")
+                args.triage_hmac_env = env_name
+            if getattr(args, "output_fragment", None) is not None:
+                out_frag = str(args.output_fragment).strip()
+                if not out_frag or "\x00" in out_frag:
+                    defer_subp.error("--output-fragment must be a non-empty path without NUL bytes.")
+                args.output_fragment = out_frag
+            if getattr(args, "fragment_dir", None) is not None:
+                frag_dir = str(args.fragment_dir).strip()
+                if not frag_dir or "\x00" in frag_dir:
+                    defer_subp.error("--fragment-dir must be a non-empty directory path without NUL bytes.")
+                args.fragment_dir = frag_dir
+            if getattr(args, "output_fragment", None) and getattr(args, "fragment_dir", None):
+                defer_subp.error("--output-fragment and --fragment-dir are mutually exclusive.")
+            if getattr(args, "expected_sha256", None) is not None:
+                exp_sha = str(args.expected_sha256).strip()
+                if not exp_sha or "\x00" in exp_sha or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in exp_sha):
+                    defer_subp.error(
+                        "--expected-sha256 must be a 64-character hex SHA-256 digest "
+                        "(optional 'sha256:' prefix) or 'absent'."
+                    )
+                if exp_sha.lower() == "absent":
+                    args.expected_sha256 = "absent"
+                else:
+                    cleaned_sha = exp_sha[7:] if exp_sha.lower().startswith("sha256:") else exp_sha
+                    if not re.fullmatch(r"[0-9a-fA-F]{64}", cleaned_sha):
+                        defer_subp.error(
+                            "--expected-sha256 must be a 64-character hex SHA-256 digest "
+                            "(optional 'sha256:' prefix) or 'absent'."
+                        )
+                    args.expected_sha256 = f"sha256:{cleaned_sha.lower()}"
     elif args.command == "verify":
         if not getattr(args, "debug_path_policy", False):
             verify_subp = subparsers_map["verify"]
@@ -1762,5 +2346,21 @@ def get_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                     if not env_name or not _ENV_VAR_NAME_RE.fullmatch(env_name):
                         triage_subp.error("--triage-hmac-env must be a valid environment variable name.")
                     args.triage_hmac_env = env_name
+    elif args.command == "init":
+        if not getattr(args, "debug_path_policy", False):
+            init_subp = subparsers_map["init"]
+            if getattr(args, "gui_port", None) is not None and (
+                args.gui_port < 0 or args.gui_port > 65535
+            ):
+                init_subp.error("--gui-port must be between 0 and 65535.")
+            for attr_name, flag_name in (
+                ("target_dir", "--dir"),
+                ("db", "--db"),
+                ("assets", "--assets"),
+                ("decisions", "--decisions"),
+                ("output_dir", "--output-dir"),
+                ("intel_cache_dir", "--intel-cache-dir"),
+            ):
+                _validate_non_empty_cli_path(init_subp, attr_name, flag_name)
 
     return args

@@ -1,8 +1,8 @@
 # Workflow Examples
 
-This guide provides plain-English, end-to-end recipes for **VulnParse-Pin v2.2.0 (`vpp`)** across all six operational workflows—from a 60-second solo triage demo to scoped AI coding agents, VEX-enforced CI gates, zero-server GitOps teams, Cloud OCSF + 11-source CMDB pipelines, and federal/air-gapped enclaves.
+This guide provides plain-English, end-to-end recipes for **VulnParse-Pin v2.2.1 (`vpp`)** across all six operational workflows—from a 60-second solo triage demo to scoped AI coding agents, VEX-enforced CI gates, zero-server GitOps teams, Cloud OCSF + 11-source CMDB pipelines, and federal/air-gapped enclaves.
 
-All 14 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`) pair directly with the runnable configs, CI templates, and shell scripts in [`examples/`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/README.md).
+All 16 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`, `init`, `config`) pair directly with the runnable configs, CI templates, and shell scripts in [`examples/`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/README.md).
 
 > **Honest Reachability Boundary:** `vpp` evaluates **Network & Operational Reachability** using confirmed Nmap open ports (`--nmap`), declarative `assets.yaml` / `assets.d/` exposure rules, OpenVEX/CycloneDX VEX claims (`--vex`), `ACI@2.0` / `ACI@3.0` capability inference, and `detection_mode` Signal Reliability weighting. It does **not** perform AST source-code call-graph reachability or eBPF kernel execution tracing.
 
@@ -10,12 +10,12 @@ All 14 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`,
 
 | Operational Domain | What It Solves | Primary Subcommands |
 | --- | --- | --- |
-| **1. Daily Analyst, Solo SecOps, Pentester & MSP Triage** | Collapse noisy multi-scanner exports, model patch impact interactively, and deliver client roadmaps & QBRs offline | `vpp demo`, `vpp gui`, `vpp ui`, `vpp simulate`, `vpp scan`, `vpp export` |
+| **1. Daily Analyst, Solo SecOps, Pentester & MSP Triage** | Bootstrap zero-flag workspaces, collapse noisy multi-scanner exports, model patch impact interactively, and deliver client roadmaps & QBRs offline | `vpp init`, `vpp config show`, `vpp demo`, `vpp gui`, `vpp ui`, `vpp simulate`, `vpp scan`, `vpp export` |
 | **2. Scoped MCP & AI Coding / Remediation Agents** | Give IDE/coding agents a read-only policy rail or least-privilege handoffs with prompt-injection sanitization and post-patch verification | `vpp mcp`, `vpp export --format agent-pr-bundle`, `vpp diff --verify-handoff` |
-| **3. CI/CD & DevSecOps Pipelines (GitHub Actions & GitLab CI)** | Gate PRs/MRs on SARIF, Cloud OCSF, OpenVEX/CycloneDX (`VEX_CONFLICT_OVERRIDE`), and stale waivers without blocking on noise | `vpp scan`, `vpp verify`, `vpp diff --fail-on ... --output-pr-comment` |
-| **4. Multi-User Team GitOps Collaboration (`assets.d/` & `decisions.d/`)** | Eliminate YAML merge conflicts by reviewing small per-asset and per-waiver fragments in Git PRs with fail-closed safety | `vpp defer --fragment-dir`, `vpp gui`, `vpp scan --assets ... --decisions ...` |
+| **3. CI/CD & DevSecOps Pipelines (GitHub Actions & GitLab CI)** | Gate PRs/MRs on SARIF, Cloud OCSF, OpenVEX/CycloneDX (`VEX_CONFLICT_OVERRIDE`), and stale waivers without blocking on noise | `vpp init --check`, `vpp config show`, `vpp scan`, `vpp verify`, `vpp diff --fail-on ... --output-pr-comment` |
+| **4. Multi-User Team GitOps Collaboration (`assets.d/` & `decisions.d/`)** | Eliminate YAML merge conflicts by reviewing small per-asset and per-waiver fragments in Git PRs with fail-closed safety | `vpp init`, `vpp defer`, `vpp defer --fragment-dir`, `vpp gui`, `vpp scan --assets ... --decisions ...` |
 | **5. Cloud CSPM (OCSF `2002`/`2003`) & Enterprise CMDB Pipelines** | Fuse AWS/GCP/Azure OCSF streams with 11 CMDB/cloud inventory compilers and catch Shadow IT automatically | `pull_cmdb_snapshot.py`, `vpp assets compile\|audit\|bootstrap`, `vpp scan` |
-| **6. Production, Federal (`--profile bod-26-04`) & Air-Gapped Enclaves** | Enforce BOD 26-04 SLAs, run 3-day pre-patch forensic triage, transfer signed threat-intel/triage bundles across air gaps, tune 1M-scale DuckDB jobs, and monitor drift | `vpp intel sync`, `vpp scan --profile bod-26-04 --offline`, `vpp triage`, `vpp diff --re-enrich`, `vpp verify` |
+| **6. Production, Federal (`--profile bod-26-04`) & Air-Gapped Enclaves** | Enforce BOD 26-04 SLAs, run 3-day pre-patch forensic triage, transfer signed threat-intel/triage bundles across air gaps, tune 1M-scale DuckDB jobs, and monitor drift | `vpp init --non-interactive --persona fceb --offline`, `vpp config show`, `vpp intel status --offline`, `vpp intel sync`, `vpp scan --profile bod-26-04 --offline`, `vpp triage`, `vpp diff --re-enrich`, `vpp verify` |
 
 ---
 
@@ -26,13 +26,19 @@ All 14 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`,
 Use `vpp demo` to try VulnParse-Pin **100% offline** with bundled Nessus XML, Trivy SARIF, Nuclei JSONL, Semgrep SARIF, Nmap XML, `assets.yaml`, `decisions.yaml`, and miniature EPSS v5 / KEV / NVD / GHSA snapshots—without touching any production cache or database.
 
 ```bash
-# Core install already includes vpp gui (browser workbench); add [ui] for the Textual TUI
-pipx install "vulnparse-pin[ui]"
+# Core install already includes vpp gui (default local browser workbench); add [ui] only for the optional SSH/headless Textual TUI
+pipx install vulnparse-pin
+# Optional SSH/headless terminal UI:
+# pipx install "vulnparse-pin[ui]"
+
+# Initialize a repeatable workspace (creates vpp.toml, assets.d/, decisions.d/) and inspect provenance
+vpp init --non-interactive --persona sysadmin
+vpp config show
 
 # Run the offline walkthrough and open the built-in 8-tab browser GUI (127.0.0.1:8787, read-only)
 vpp demo --gui --profile bod-26-04 --output-dir vpp_demo_output --db .vpp-demo.db
 
-# Or open the Textual terminal TUI instead
+# Or open the optional Textual terminal TUI instead (requires [ui])
 vpp demo --profile bod-26-04 --output-dir vpp_demo_output --db .vpp-demo.db
 ```
 
@@ -89,8 +95,8 @@ Key bindings available inside `vpp ui`:
 
 For client assessments and quarterly business reviews (QBRs), ingest infrastructure, container, DAST, and Nmap discovery files into one persistent engagement workspace (`.vpp.db`), simulate which minimum patches eliminate the most risk, deliver offline HTML/Markdown reports, and verify remediation on re-test.
 
-- Runnable script: [`examples/workflows/mssp-assessment.sh`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/workflows/mssp-assessment.sh)
-- Example configs: [`examples/configs/assets.example.yaml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/configs/assets.example.yaml), [`examples/configs/decisions.example.yaml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/configs/decisions.example.yaml)
+- Runnable script: [`examples/workflows/mssp-assessment.sh`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/workflows/mssp-assessment.sh)
+- Example configs: [`examples/configs/assets.example.yaml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/configs/assets.example.yaml), [`examples/configs/decisions.example.yaml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/configs/decisions.example.yaml)
 
 ```bash
 # 1. Initial multi-scanner assessment
@@ -242,10 +248,10 @@ vpp gui --db .vpp.db \
 
 Pair SARIF outputs (Trivy, Grype, Semgrep, OpenGrep, CodeQL), Cloud OCSF exports (`.jsonl.gz`), and VEX documents (`--vex`) in CI so pipelines block real risks—not noise—while writing concise PR summaries.
 
-- GitHub Actions Trivy SARIF starter template: [`examples/ci/github-actions-trivy-vpp.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-trivy-vpp.yml) (SHA/digest-pinned Trivy SARIF scan, `assets.d/`/`decisions.d/` auto-detection, `vpp verify`, sealed dossier export, and `vpp diff --fail-on stale-assumption` with fork-PR Step Summary fallback)
-- GitLab CI Trivy SARIF starter template: [`examples/ci/gitlab-ci-trivy-vpp.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-trivy-vpp.yml) (digest-pinned Trivy and Python images, `assets.d/`/`decisions.d/` auto-detection, MR `policy: pull` cache isolation, `vpp verify`, dossier/roadmap export, and `vpp diff`)
-- GitHub Actions closed-loop GitOps starter template: [`examples/ci/github-actions-vpp-closed-loop-gitops.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml) (multi-source `scans/` + `vex/` + Trivy fallback, `assets.d/`/`decisions.d/` auto-detection, Shadow-IT `vpp assets audit --fail-on shadow`, `RemediationHandoff@1.0` `agent-pr-bundle` export, and `--verify-handoff --fail-on handoff-unverified` PR verification)
-- GitLab CI closed-loop GitOps starter template: [`examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml) (multi-source `scans/` + `vex/` + Trivy SARIF, `assets.d/`/`decisions.d/` auto-detection, MR `policy: pull` cache isolation, Shadow-IT audit, `RemediationHandoff@1.0` export, and `--verify-handoff --fail-on handoff-unverified`)
+- GitHub Actions Trivy SARIF starter template: [`examples/ci/github-actions-trivy-vpp.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-trivy-vpp.yml) (SHA/digest-pinned Trivy SARIF scan, `assets.d/`/`decisions.d/` auto-detection, `vpp verify`, sealed dossier export, and `vpp diff --fail-on stale-assumption` with fork-PR Step Summary fallback)
+- GitLab CI Trivy SARIF starter template: [`examples/ci/gitlab-ci-trivy-vpp.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-trivy-vpp.yml) (digest-pinned Trivy and Python images, `assets.d/`/`decisions.d/` auto-detection, MR `policy: pull` cache isolation, `vpp verify`, dossier/roadmap export, and `vpp diff`)
+- GitHub Actions closed-loop GitOps starter template: [`examples/ci/github-actions-vpp-closed-loop-gitops.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml) (multi-source `scans/` + `vex/` + Trivy fallback, `assets.d/`/`decisions.d/` auto-detection, Shadow-IT `vpp assets audit --fail-on shadow`, `RemediationHandoff@1.0` `agent-pr-bundle` export, and `--verify-handoff --fail-on handoff-unverified` PR verification)
+- GitLab CI closed-loop GitOps starter template: [`examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml) (multi-source `scans/` + `vex/` + Trivy SARIF, `assets.d/`/`decisions.d/` auto-detection, MR `policy: pull` cache isolation, Shadow-IT audit, `RemediationHandoff@1.0` export, and `--verify-handoff --fail-on handoff-unverified`)
 
 ```bash
 # 1. Produce Trivy SARIF (vuln + misconfig)
@@ -298,9 +304,18 @@ Instead of editing one monolithic `assets.yaml` or `decisions.yaml` file (and fi
 
 ### Zero-DB-Write Fragment Generation & PR Review
 
+Bootstrap `vpp.toml` plus starter `assets.d/` and `decisions.d/` directories once with `vpp init --non-interactive --persona devsecops`, then inspect effective defaults anytime with `vpp config show` (and validate paths in CI with `vpp init --check`).
+
+On a local interactive terminal, run bare `vpp defer` to launch the guided **Interactive Deferral Wizard**: it defaults to **Option 1** (emitting `decisions.d/<id>.yaml` with zero DB mutation), shows a **Decision Preview**, and prints a copy-pasteable `vpp defer --non-interactive ...` command for PR descriptions. In CI/non-TTY environments (or with `--non-interactive`), omitting required flags fails closed immediately with exit code **`2`** (`VPP_NON_TTY_INTERACTIVE_BLOCKED`).
+
 ```bash
-# 1. Emit a reviewable single-decision YAML fragment into decisions.d/ without touching DuckDB
+# 0. Bootstrap GitOps workspace defaults once (optional; verify with vpp init --check)
+vpp init --non-interactive --persona devsecops
+vpp config show
+
+# 1. Emit a reviewable single-decision YAML fragment into decisions.d/ non-destructively (zero DB write)
 vpp defer \
+  --non-interactive \
   --asset "*198.51.100.*" \
   --id CVE-2023-38545 \
   --status deferred \
@@ -365,7 +380,7 @@ python3 scripts/pull_cmdb_snapshot.py \
   --output servicenow_snapshot.json
 ```
 
-See [`scripts/pull_cmdb_snapshot.py`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/scripts/pull_cmdb_snapshot.py) for `qualys` (`QUALYS_USERNAME` / `QUALYS_PASSWORD`) and `crowdstrike` (`CROWDSTRIKE_CLIENT_ID` / `CROWDSTRIKE_CLIENT_SECRET`) options.
+See [`scripts/pull_cmdb_snapshot.py`](https://github.com/NullEgress/VulnParse-Pin/blob/main/scripts/pull_cmdb_snapshot.py) for `qualys` (`QUALYS_USERNAME` / `QUALYS_PASSWORD`) and `crowdstrike` (`CROWDSTRIKE_CLIENT_ID` / `CROWDSTRIKE_CLIENT_SECRET`) options.
 
 2. **Compile & Merge Across All 11 Inventory Compilers (`vpp assets compile`):**
 
@@ -415,9 +430,16 @@ Use `--profile bod-26-04` to activate CISA BOD 26-04 Stakeholder-Specific Vulner
 You can also layer signed **VulnCheck KEV++** (`--vulncheck-kev`) and **ENISA EUVD** (`--euvd`) threat-intel snapshots to enrich priority and evidence context while keeping **CISA KEV as the strict statutory boundary** for BOD 26-04 SLA deadlines:
 
 ```bash
+# Initialize an enclave workspace config pinning profile = "bod-26-04" and offline = true
+vpp init --non-interactive --persona fceb --offline
+vpp config show
+
 # Import offline VulnCheck KEV++ & ENISA EUVD snapshots into HMAC-signed local caches
 vpp intel sync --feed vulncheck --vulncheck-kev intel/vulncheck_kev.json
 vpp intel sync --feed euvd --euvd intel/euvd_exploited.json
+
+# Check local cache status offline (prints Age, Freshness, Integrity, and air-gap Next Steps)
+vpp intel status --offline
 
 # Or refresh them on a connected staging host (--vulncheck-token-env defaults to VULNCHECK_API_TOKEN)
 # vpp intel sync --feed vulncheck --vulncheck-online --vulncheck-token-env VULNCHECK_API_TOKEN
@@ -472,7 +494,7 @@ See [BOD 26-04 Forensic Triage Tutorial](BOD%2026-04%20Forensic%20Triage%20Tutor
 
 Prepare HMAC-signed threat-intelligence caches on a connected staging host, verify integrity metadata, transfer the bundle across the air gap (or mount the cache directory read-only inside containers), and scan strictly offline with `--portable --enforce-root-read`:
 
-- Runnable script: [`examples/workflows/airgapped-sync-and-scan.sh`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/workflows/airgapped-sync-and-scan.sh)
+- Runnable script: [`examples/workflows/airgapped-sync-and-scan.sh`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/workflows/airgapped-sync-and-scan.sh)
 
 ```bash
 # === On connected staging host ===
@@ -486,6 +508,12 @@ export VP_SQLITE_HMAC_KEY="shared-staging-enclave-sqlite-secret"
 sha256sum -c vpp-intel-bundle.tar.gz.sha256
 export VP_FEED_CACHE_HMAC_KEY="shared-staging-enclave-feed-secret"
 export VP_SQLITE_HMAC_KEY="shared-staging-enclave-sqlite-secret"
+
+# Check human-readable Age, Freshness (fresh/stale/missing/unhealthy/unknown), and air-gap Next Steps:
+vpp intel status --offline --portable
+# (The table shows Feed, Status, Integrity, Age, Freshness, Rows, Details, plus a Next Steps block
+# recommending connected staging commands or local import flags such as --nvd, --kev-feed, --epss-feed,
+# --exploit-db, --ghsa, --osv, --vulncheck-kev, and --euvd for any missing, stale, or unhealthy feeds.)
 
 # Runs:
 #   vpp intel status --portable --json
@@ -521,8 +549,8 @@ export VPP_DUCKDB_THREADS="4"
 vpp scan large_scan.nessus --allow-large --offline --profile bod-26-04 --db large.vpp.db
 ```
 
-- Runnable script: [`examples/workflows/scheduled-kev-drift-check.sh`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/workflows/scheduled-kev-drift-check.sh)
-- Scheduler & container templates: [`examples/deploy/docker-compose.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/deploy/docker-compose.yml), [`examples/deploy/k8s-cronjob-vpp-drift.yaml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/deploy/k8s-cronjob-vpp-drift.yaml), [`examples/deploy/systemd/vpp-drift.service`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/deploy/systemd/vpp-drift.service), [`examples/deploy/systemd/vpp-drift.timer`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/deploy/systemd/vpp-drift.timer)
+- Runnable script: [`examples/workflows/scheduled-kev-drift-check.sh`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/workflows/scheduled-kev-drift-check.sh)
+- Scheduler & container templates: [`examples/deploy/docker-compose.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/deploy/docker-compose.yml), [`examples/deploy/k8s-cronjob-vpp-drift.yaml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/deploy/k8s-cronjob-vpp-drift.yaml), [`examples/deploy/systemd/vpp-drift.service`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/deploy/systemd/vpp-drift.service), [`examples/deploy/systemd/vpp-drift.timer`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/deploy/systemd/vpp-drift.timer)
 
 ```bash
 export VP_FEED_CACHE_HMAC_KEY="replace-with-strong-random-secret"
@@ -561,4 +589,4 @@ See [Deployment Options — Signed Webhook Receiver Verification](Deployment%20O
 - [Usage Guide](Usage.md)
 - [RunManifest Overview](RunManifest.md)
 - [Output Interpretation](Output%20Interpretation.md)
-- [Runnable Examples Index](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/README.md)
+- [Runnable Examples Index](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/README.md)

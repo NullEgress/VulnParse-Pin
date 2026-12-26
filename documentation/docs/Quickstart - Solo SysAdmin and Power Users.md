@@ -29,6 +29,17 @@ Run the 2-second offline demo to confirm everything works on your machine and pr
 vpp demo --gui
 ```
 
+Then initialize your personal workspace once so daily `vpp scan`, `vpp gui`, and `vpp export` commands work without repeating `--db`, `--assets`, `--decisions`, or `--output-dir` flags:
+
+```bash
+# Creates vpp.toml (profile = "default", output_dir = "reports", default_export_format = "dossier-html")
+# plus starter assets.d/ and decisions.d/ overlay directories
+vpp init --non-interactive --persona sysadmin
+# Or run bare `vpp init` on an interactive terminal for the 5-question setup wizard
+```
+
+*(Prefer single `assets.yaml` and `decisions.yaml` files instead of overlay directories? Pass `--assets assets.yaml --decisions decisions.yaml` to `vpp init`, or pick them in the interactive prompt. Inspect effective defaults anytime with `vpp config show`.)*
+
 See [Installation](Installation.md) for Homebrew, signed APT/RPM packages, and Docker options.
 
 ---
@@ -75,7 +86,10 @@ vpp simulate --db .vpp.db --goal risk-pct --target-risk-pct 80 \
 Launch the localhost browser workbench to inspect the exact score breakdown (`score_trace`), test counterfactual patch checkboxes in **2. What-If Simulator**, and tag any unmatched hosts in **4. Assets & Shadow IT**:
 
 ```bash
-# Read-only by default on http://127.0.0.1:8787 (add --decisions decisions.yaml after Minute 4)
+# Inside a vpp.toml workspace, you can skip repeating --db, --assets, and --decisions:
+vpp gui
+
+# Or pass explicit paths when outside an initialized workspace:
 vpp gui --db .vpp.db --assets assets.yaml
 ```
 
@@ -92,10 +106,13 @@ vpp gui --db .vpp.db --assets assets.yaml
 
 ## Minute 4 — Defer Exceptions With Automatic Safety Rails
 
-Have a legacy NAS or isolated backup box you cannot patch today? Record a time-bound, condition-checked exception in `decisions.yaml` instead of relying on memory:
+Have a legacy NAS or isolated backup box you cannot patch today? Record a time-bound, condition-checked exception instead of relying on memory. On a local interactive terminal, simply run bare **`vpp defer`** to launch the guided **Interactive Deferral Wizard**—it defaults to Option 1 (writing a standalone fragment under `decisions.d/<id>.yaml` with zero DB write), shows a confirmation preview, and prints the exact reproducible `vpp defer --non-interactive ...` CLI command for your notes or audit log.
+
+Or run it directly with flags:
 
 ```bash
 vpp defer \
+  --non-interactive \
   --asset "nas-*" \
   --id CVE-2024-12345 \
   --status mitigated \

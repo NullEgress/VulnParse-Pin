@@ -674,11 +674,11 @@ def render_man_page(
             ".br",
             "Project documentation: https://vulnparse\\-pin.com/docs",
             ".br",
-            "Source repository: https://github.com/QT\\-Ashley/VulnParse\\-Pin",
+            "Source repository: https://github.com/NullEgress/VulnParse\\-Pin",
         ]
         if spec.prog in DEFAULT_PROGS
         else [
-            "Source repository: https://github.com/QT\\-Ashley/VulnParse\\-Pin",
+            "Source repository: https://github.com/NullEgress/VulnParse\\-Pin",
         ]
     )
     lines.extend([
@@ -748,6 +748,36 @@ def render_bash_completion(
 
     top_subcommands = [sub.name for sub in spec.subcommands]
     top_flags = [opt for o in spec.global_options for opt in o.option_strings]
+    top_value_flags: list[str] = []
+    top_choice_opts: list[OptionSpec] = []
+    top_dir_flags: list[str] = []
+    top_file_flags: list[str] = []
+    top_non_completing_value_flags: list[str] = []
+    for opt in spec.global_options:
+        if not opt.takes_value:
+            continue
+        for flag in opt.option_strings:
+            if flag not in top_value_flags:
+                top_value_flags.append(flag)
+        if opt.choices:
+            top_choice_opts.append(opt)
+        elif opt.is_dir:
+            for flag in opt.option_strings:
+                if flag not in top_dir_flags:
+                    top_dir_flags.append(flag)
+        elif opt.is_path:
+            for flag in opt.option_strings:
+                if flag not in top_file_flags:
+                    top_file_flags.append(flag)
+        else:
+            for flag in opt.option_strings:
+                if flag not in top_non_completing_value_flags:
+                    top_non_completing_value_flags.append(flag)
+    top_eq_choice_opts = [
+        (opt, [f for f in opt.option_strings if f.startswith("--")])
+        for opt in top_choice_opts
+        if any(f.startswith("--") for f in opt.option_strings)
+    ]
 
     lines: list[str] = [
         "# SPDX-License-Identifier: Apache-2.0",
@@ -813,15 +843,30 @@ def render_bash_completion(
         "    local -a top_flags=( " + " ".join(_bash_sq(f) for f in top_flags) + " )",
         '    local cmd=""',
         "    local cmd_idx=0",
+        "    local prev_was_val=0",
         "    local i word",
         "    for (( i=1; i < cword; i++ )); do",
         '        word="${words[i]}"',
+    ]
+    if top_value_flags:
+        lines.extend([
+            '        case "$word" in',
+            f"            {_bash_case_pattern(top_value_flags)})",
+            "                if (( i + 1 == cword - 1 )); then",
+            "                    prev_was_val=1",
+            "                fi",
+            "                i=$(( i + 1 ))",
+            "                continue",
+            "                ;;",
+            "        esac",
+        ])
+    lines.extend([
         '        if [[ "$word" == "--" ]]; then',
         '            _vpp_complete_files "$cur"',
         "            return 0",
         "        fi",
         '        case "$word" in',
-    ]
+    ])
 
     if top_subcommands:
         lines.append(f"            {_bash_case_pattern(top_subcommands)})")
@@ -834,6 +879,49 @@ def render_bash_completion(
         "    done",
         "",
         '    if [[ -z "$cmd" ]]; then',
+    ])
+    if top_value_flags:
+        lines.append('        if [[ "$prev_was_val" -eq 0 ]]; then')
+        lines.append('            case "$prev" in')
+        for opt in top_choice_opts:
+            vals = " ".join(_bash_sq(c) for c in opt.choices)
+            lines.append(f"                {_bash_case_pattern(opt.option_strings)})")
+            lines.append(f'                    _vpp_add_matches "$cur" {vals}')
+            lines.append("                    return 0")
+            lines.append("                    ;;")
+        if top_dir_flags:
+            lines.append(f"                {_bash_case_pattern(top_dir_flags)})")
+            lines.append('                    _vpp_complete_dirs "$cur"')
+            lines.append("                    return 0")
+            lines.append("                    ;;")
+        if top_file_flags:
+            lines.append(f"                {_bash_case_pattern(top_file_flags)})")
+            lines.append('                    _vpp_complete_files "$cur"')
+            lines.append("                    return 0")
+            lines.append("                    ;;")
+        if top_non_completing_value_flags:
+            lines.append(f"                {_bash_case_pattern(top_non_completing_value_flags)})")
+            lines.append("                    return 0")
+            lines.append("                    ;;")
+        lines.append("            esac")
+        lines.append("        fi")
+    if top_eq_choice_opts:
+        lines.extend([
+            '        if [[ "$cur" == --*=* ]]; then',
+            '            local top_eq_opt="${cur%%=*}" top_eq_val="${cur#*=}"',
+            '            case "$top_eq_opt" in',
+        ])
+        for opt, long_flags in top_eq_choice_opts:
+            vals = " ".join(_bash_sq(c) for c in opt.choices)
+            lines.append(f"                {_bash_case_pattern(long_flags)})")
+            lines.append(f'                    _vpp_add_eq_matches "${{top_eq_opt}}=" "$top_eq_val" {vals}')
+            lines.append("                    return 0")
+            lines.append("                    ;;")
+        lines.extend([
+            "            esac",
+            "        fi",
+        ])
+    lines.extend([
         '        if [[ "$cur" == -* ]]; then',
         '            _vpp_add_matches "$cur" "${top_flags[@]}"',
         "        else",
@@ -861,6 +949,7 @@ def render_bash_completion(
 
     for sub in spec.subcommands:
         all_flags: list[str] = []
+        sub_value_flags: list[str] = []
         choice_opts: list[OptionSpec] = []
         file_flags: list[str] = []
         dir_flags: list[str] = []
@@ -869,6 +958,8 @@ def render_bash_completion(
             for flag in opt.option_strings:
                 if flag not in all_flags:
                     all_flags.append(flag)
+                if opt.takes_value and flag not in sub_value_flags:
+                    sub_value_flags.append(flag)
             if opt.choices:
                 choice_opts.append(opt)
             elif opt.is_dir:
@@ -877,6 +968,70 @@ def render_bash_completion(
                 file_flags.extend(opt.option_strings)
 
         lines.append(f"        {_bash_sq(sub.name)})")
+
+        # Single-pass scan after subcommand: track consumed $prev value and nested subcommand
+        needs_sub_scan = bool(sub.nested_commands or (sub_value_flags and (choice_opts or dir_flags or file_flags)))
+        if needs_sub_scan:
+            lines.append("            local sub_prev_was_val=0")
+            if sub.nested_commands:
+                lines.append('            local has_nested=""')
+            lines.extend([
+                "            local j tok",
+                "            for (( j=cmd_idx+1; j < cword; j++ )); do",
+                '                tok="${words[j]}"',
+            ])
+            if sub_value_flags:
+                lines.extend([
+                    '                case "$tok" in',
+                    f"                    {_bash_case_pattern(sub_value_flags)})",
+                    "                        if (( j + 1 == cword - 1 )); then",
+                    "                            sub_prev_was_val=1",
+                    "                        fi",
+                    "                        j=$(( j + 1 ))",
+                    "                        continue",
+                    "                        ;;",
+                    "                esac",
+                ])
+            if sub.nested_commands:
+                lines.extend([
+                    '                if [[ -z "$has_nested" ]]; then',
+                    '                    case "$tok" in',
+                    f"                        {_bash_case_pattern(sub.nested_commands)})",
+                    '                            has_nested="$tok"',
+                    "                            ;;",
+                    "                    esac",
+                    "                fi",
+                ])
+            lines.append("            done")
+
+        # Handle prev flag value completions (before --flag=value so filenames containing '=' work)
+        if choice_opts or dir_flags or file_flags:
+            if needs_sub_scan:
+                lines.append('            if [[ "$sub_prev_was_val" -eq 0 ]]; then')
+                lines.append('                case "$prev" in')
+                pad = "    "
+            else:
+                lines.append('            case "$prev" in')
+                pad = ""
+            for opt in choice_opts:
+                vals = " ".join(_bash_sq(c) for c in opt.choices)
+                lines.append(f"{pad}                {_bash_case_pattern(opt.option_strings)})")
+                lines.append(f'{pad}                    _vpp_add_matches "$cur" {vals}')
+                lines.append(f"{pad}                    return 0")
+                lines.append(f"{pad}                    ;;")
+            if dir_flags:
+                lines.append(f"{pad}                {_bash_case_pattern(dir_flags)})")
+                lines.append(f'{pad}                    _vpp_complete_dirs "$cur"')
+                lines.append(f"{pad}                    return 0")
+                lines.append(f"{pad}                    ;;")
+            if file_flags:
+                lines.append(f"{pad}                {_bash_case_pattern(file_flags)})")
+                lines.append(f'{pad}                    _vpp_complete_files "$cur"')
+                lines.append(f"{pad}                    return 0")
+                lines.append(f"{pad}                    ;;")
+            lines.append(f"{pad}            esac")
+            if needs_sub_scan:
+                lines.append("            fi")
 
         # Handle --flag=value completions for choice options
         eq_choice_opts = [
@@ -896,42 +1051,10 @@ def render_bash_completion(
             lines.append("                esac")
             lines.append("            fi")
 
-        # Handle prev flag value completions
-        if choice_opts or dir_flags or file_flags:
-            lines.append('            case "$prev" in')
-            for opt in choice_opts:
-                vals = " ".join(_bash_sq(c) for c in opt.choices)
-                lines.append(f"                {_bash_case_pattern(opt.option_strings)})")
-                lines.append(f'                    _vpp_add_matches "$cur" {vals}')
-                lines.append("                    return 0")
-                lines.append("                    ;;")
-            if dir_flags:
-                lines.append(f"                {_bash_case_pattern(dir_flags)})")
-                lines.append('                    _vpp_complete_dirs "$cur"')
-                lines.append("                    return 0")
-                lines.append("                    ;;")
-            if file_flags:
-                lines.append(f"                {_bash_case_pattern(file_flags)})")
-                lines.append('                    _vpp_complete_files "$cur"')
-                lines.append("                    return 0")
-                lines.append("                    ;;")
-            lines.append("            esac")
-
         # Handle nested sub-subcommands (e.g., assets compile|audit|bootstrap, ml status|eval|..., intel status|sync)
         if sub.nested_commands:
             nested_vals = " ".join(_bash_sq(n) for n in sub.nested_commands)
             lines.extend([
-                '            local has_nested=""',
-                "            local j tok",
-                "            for (( j=cmd_idx+1; j < cword; j++ )); do",
-                '                tok="${words[j]}"',
-                '                case "$tok" in',
-                f"                    {_bash_case_pattern(sub.nested_commands)})",
-                '                        has_nested="$tok"',
-                "                        break",
-                "                        ;;",
-                "                esac",
-                "            done",
                 '            if [[ -z "$has_nested" && "$cur" != -* ]]; then',
                 f'                _vpp_add_matches "$cur" {nested_vals}',
                 "                return 0",
@@ -1171,6 +1294,28 @@ def _fish_flag_switch(flag: str) -> str:
     return f"-l {_fish_sq(clean)}"
 
 
+def _fish_option_line(prog_name: str, cond: str, opt: OptionSpec, flag: str) -> str:
+    """Render one fish complete line for a global or subcommand option."""
+    desc = _fish_sq_desc(opt.help_text or opt.dest)
+    switch = _fish_flag_switch(flag)
+    if opt.choices:
+        arg_list = " ".join(_fish_escape_arg_token(c) for c in opt.choices)
+        return (
+            f"complete -c {prog_name} -n {cond} {switch} -r -f "
+            f"-a {_fish_sq(arg_list)} -d {desc}"
+        )
+    if opt.is_dir:
+        return (
+            f"complete -c {prog_name} -n {cond} {switch} -r -f "
+            f"-a '(__fish_complete_directories)' -d {desc}"
+        )
+    if opt.is_path:
+        return f"complete -c {prog_name} -n {cond} {switch} -r -F -d {desc}"
+    if opt.takes_value:
+        return f"complete -c {prog_name} -n {cond} {switch} -r -f -d {desc}"
+    return f"complete -c {prog_name} -n {cond} {switch} -d {desc}"
+
+
 def render_fish_completion(
     parser: argparse.ArgumentParser | None = None,
     subparsers: Mapping[str, argparse.ArgumentParser] | None = None,
@@ -1188,6 +1333,25 @@ def render_fish_completion(
 
     top_subcommands = [sub.name for sub in spec.subcommands]
     top_cmd_args = " ".join(_fish_sq(c) for c in top_subcommands)
+    top_value_flags: list[str] = []
+    for gopt in spec.global_options:
+        if gopt.takes_value:
+            for flag in gopt.option_strings:
+                if flag not in top_value_flags:
+                    top_value_flags.append(flag)
+    top_value_args = " ".join(_fish_sq(f) for f in top_value_flags)
+    sub_value_flags_by_sub: dict[str, list[str]] = {}
+    for sub in spec.subcommands:
+        if not sub.nested_commands:
+            continue
+        sub_vals: list[str] = []
+        for opt in _collect_subcommand_options(sub):
+            if opt.takes_value:
+                for flag in opt.option_strings:
+                    if flag not in sub_vals:
+                        sub_vals.append(flag)
+        if sub_vals:
+            sub_value_flags_by_sub[sub.name] = sub_vals
 
     lines: list[str] = [
         "# SPDX-License-Identifier: Apache-2.0",
@@ -1198,7 +1362,22 @@ def render_fish_completion(
         "function __vpp_active_command",
         "    set -l cmd (commandline -opc)",
         "    set -e cmd[1]",
-        "    for tok in $cmd",
+    ]
+    if top_value_args:
+        lines.append("    set -l skip_next 0")
+    lines.append("    for tok in $cmd")
+    if top_value_args:
+        lines.extend([
+            "        if test $skip_next -eq 1",
+            "            set skip_next 0",
+            "            continue",
+            "        end",
+            f"        if contains -- $tok {top_value_args}",
+            "            set skip_next 1",
+            "            continue",
+            "        end",
+        ])
+    lines.extend([
         "        if test \"$tok\" = '--'",
         "            return 1",
         "        end",
@@ -1213,16 +1392,90 @@ def render_fish_completion(
         "function __vpp_after_double_dash",
         "    set -l cmd (commandline -opc)",
         "    set -e cmd[1]",
-        "    contains -- '--' $cmd",
+    ])
+    if top_value_args:
+        lines.extend([
+            "    set -l skip_next 0",
+            "    set -l seen_cmd 0",
+            "    for tok in $cmd",
+            "        if test $seen_cmd -eq 0",
+            "            if test $skip_next -eq 1",
+            "                set skip_next 0",
+            "                continue",
+            "            end",
+            f"            if contains -- $tok {top_value_args}",
+            "                set skip_next 1",
+            "                continue",
+            "            end",
+            "            if test \"$tok\" = '--'",
+            "                return 0",
+            "            end",
+            f"            if contains -- $tok {top_cmd_args}",
+            "                set seen_cmd 1",
+            "            end",
+            "            continue",
+            "        end",
+            "        if test \"$tok\" = '--'",
+            "            return 0",
+            "        end",
+            "    end",
+            "    return 1",
+        ])
+    else:
+        lines.append("    contains -- '--' $cmd")
+    lines.extend([
         "end",
         "",
         "function __vpp_needs_command",
         "    if __vpp_after_double_dash",
         "        return 1",
         "    end",
+    ])
+    if top_value_args:
+        lines.extend([
+            "    if __vpp_pending_top_value",
+            "        return 1",
+            "    end",
+        ])
+    lines.extend([
         "    not __vpp_active_command >/dev/null",
         "end",
         "",
+    ])
+    if top_value_args:
+        lines.extend([
+            "function __vpp_pending_top_value",
+            "    set -l cmd (commandline -opc)",
+            "    set -e cmd[1]",
+            "    set -l skip_next 0",
+            "    for tok in $cmd",
+            "        if test $skip_next -eq 1",
+            "            set skip_next 0",
+            "            continue",
+            "        end",
+            f"        if contains -- $tok {top_value_args}",
+            "            set skip_next 1",
+            "            continue",
+            "        end",
+            "        if test \"$tok\" = '--'",
+            "            return 1",
+            "        end",
+            f"        if contains -- $tok {top_cmd_args}",
+            "            return 1",
+            "        end",
+            "    end",
+            "    test $skip_next -eq 1",
+            "end",
+            "",
+            "function __vpp_needs_top_option",
+            "    if __vpp_after_double_dash",
+            "        return 1",
+            "    end",
+            "    not __vpp_active_command >/dev/null",
+            "end",
+            "",
+        ])
+    lines.extend([
         "function __vpp_using_command",
         "    if __vpp_after_double_dash",
         "        return 1",
@@ -1245,34 +1498,91 @@ def render_fish_completion(
         "    set -l cmd (commandline -opc)",
         "    set -e cmd[1]",
         "    set -l seen_parent 0",
-        "    for tok in $cmd",
-        "        if test \"$tok\" = '--'",
-        "            return 1",
-        "        end",
-        "        if test $seen_parent -eq 0",
-        "            if test \"$tok\" = \"$parent\"",
-        "                set seen_parent 1",
-        "            end",
-        "            continue",
-        "        end",
+    ])
+    if top_value_args or sub_value_flags_by_sub:
+        lines.append("    set -l skip_next 0")
+    if sub_value_flags_by_sub:
+        lines.append("    set -l sub_val_flags")
+        lines.append("    switch $parent")
+        for sub_name, sub_vals in sub_value_flags_by_sub.items():
+            sub_val_args = " ".join(_fish_sq(f) for f in sub_vals)
+            lines.append(f"        case {_fish_sq(sub_name)}")
+            lines.append(f"            set sub_val_flags {sub_val_args}")
+        lines.append("    end")
+    lines.append("    for tok in $cmd")
+    if top_value_args or sub_value_flags_by_sub:
+        lines.append("        if test $seen_parent -eq 0")
+        if top_value_args:
+            lines.extend([
+                "            if test $skip_next -eq 1",
+                "                set skip_next 0",
+                "                continue",
+                "            end",
+                f"            if contains -- $tok {top_value_args}",
+                "                set skip_next 1",
+                "                continue",
+                "            end",
+            ])
+        lines.extend([
+            "            if test \"$tok\" = '--'",
+            "                return 1",
+            "            end",
+            "            if test \"$tok\" = \"$parent\"",
+            "                set seen_parent 1",
+            "            end",
+            "            continue",
+            "        end",
+        ])
+        if sub_value_flags_by_sub:
+            lines.extend([
+                "        if test $skip_next -eq 1",
+                "            set skip_next 0",
+                "            continue",
+                "        end",
+                "        if set -q sub_val_flags[1]; and contains -- $tok $sub_val_flags",
+                "            set skip_next 1",
+                "            continue",
+                "        end",
+            ])
+        lines.extend([
+            "        if test \"$tok\" = '--'",
+            "            return 1",
+            "        end",
+        ])
+    else:
+        lines.extend([
+            "        if test \"$tok\" = '--'",
+            "            return 1",
+            "        end",
+            "        if test $seen_parent -eq 0",
+            "            if test \"$tok\" = \"$parent\"",
+            "                set seen_parent 1",
+            "            end",
+            "            continue",
+            "        end",
+        ])
+    lines.extend([
         "        if contains -- $tok $argv",
         "            return 1",
         "        end",
         "    end",
-        "    return 0",
+        "    test $skip_next -eq 0" if sub_value_flags_by_sub else "    return 0",
         "end",
         "",
-    ]
+    ])
 
     for prog_name in valid_progs:
         lines.append(f"# Completions for {prog_name}")
-        # Global options
+        # Global options: value-taking options keep __vpp_needs_top_option so Fish
+        # still matches their -r -F / -r -f -a rule while completing their argument.
         for gopt in spec.global_options:
-            desc = _fish_sq_desc(gopt.help_text or gopt.dest)
+            gopt_cond = (
+                "'__vpp_needs_top_option'"
+                if (top_value_args and gopt.takes_value)
+                else "'__vpp_needs_command'"
+            )
             for flag in gopt.option_strings:
-                lines.append(
-                    f"complete -c {prog_name} -n '__vpp_needs_command' {_fish_flag_switch(flag)} -d {desc}"
-                )
+                lines.append(_fish_option_line(prog_name, gopt_cond, gopt, flag))
 
         # Top-level subcommands
         for sub in spec.subcommands:
@@ -1298,32 +1608,8 @@ def render_fish_completion(
                     )
 
             for opt in _collect_subcommand_options(sub):
-                desc = _fish_sq_desc(opt.help_text or opt.dest)
                 for flag in opt.option_strings:
-                    switch = _fish_flag_switch(flag)
-                    if opt.choices:
-                        arg_list = " ".join(_fish_escape_arg_token(c) for c in opt.choices)
-                        lines.append(
-                            f"complete -c {prog_name} -n {cond_sub} {switch} -r -f "
-                            f"-a {_fish_sq(arg_list)} -d {desc}"
-                        )
-                    elif opt.is_dir:
-                        lines.append(
-                            f"complete -c {prog_name} -n {cond_sub} {switch} -r -f "
-                            f"-a '(__fish_complete_directories)' -d {desc}"
-                        )
-                    elif opt.is_path:
-                        lines.append(
-                            f"complete -c {prog_name} -n {cond_sub} {switch} -r -F -d {desc}"
-                        )
-                    elif opt.takes_value:
-                        lines.append(
-                            f"complete -c {prog_name} -n {cond_sub} {switch} -r -f -d {desc}"
-                        )
-                    else:
-                        lines.append(
-                            f"complete -c {prog_name} -n {cond_sub} {switch} -d {desc}"
-                        )
+                    lines.append(_fish_option_line(prog_name, cond_sub, opt, flag))
         lines.append("")
 
     return "\n".join(lines)

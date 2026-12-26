@@ -2122,30 +2122,30 @@ def test_v22_013_rc_version_drift_changelog_wheel_and_rpm_parity(tmp_path: Path)
         "## [Unreleased]\n\n"
         "## [2.2.0-rc1] - 2026-12-10\n\n"
         "- RC notes\n\n"
-        "[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.2.0-rc1...HEAD\n"
-        "[2.2.0-rc1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.3...v2.2.0-rc1\n"
+        "[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.0-rc1...HEAD\n"
+        "[2.2.0-rc1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.3...v2.2.0-rc1\n"
     )
     decoy_regex_cl = (
         "# Changelog\n\n"
         "## [Unreleased]\n\n"
         "## [2x2x0-rc1] - 2026-12-10\n\n"
-        "[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.2.0-rc1...HEAD\n"
-        "[2.2.0-rc1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.3...v2.2.0-rc1\n"
+        "[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.0-rc1...HEAD\n"
+        "[2.2.0-rc1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.3...v2.2.0-rc1\n"
     )
     stable_on_rc_cl = (
         "# Changelog\n\n"
         "## [Unreleased]\n\n"
         "## [2.2.0] - 2026-12-10\n\n"
-        "[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.2.0...HEAD\n"
-        "[2.2.0]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.3...v2.2.0\n"
+        "[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.0...HEAD\n"
+        "[2.2.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.3...v2.2.0\n"
     )
     mixed_rc_and_stable_cl = (
         "# Changelog\n\n"
         "## [Unreleased]\n\n"
         "## [2.2.0-rc1] - 2026-12-10\n\n"
         "## [2.2.0] - 2026-12-10\n\n"
-        "[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.2.0-rc1...HEAD\n"
-        "[2.2.0-rc1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.3...v2.2.0-rc1\n"
+        "[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.0-rc1...HEAD\n"
+        "[2.2.0-rc1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.3...v2.2.0-rc1\n"
     )
 
     assert _run_awk(valid_rc_cl, "2.2.0-rc1") == "5"

@@ -3,7 +3,7 @@
 VulnParse-Pin `v2.2.0` backs its triage, scoring, deduplication, and closed-loop remediation claims with an offline-reproducible **4-layer validation campaign**. Instead of relying on synthetic single-scanner happy paths or static CVSS comparisons, every release gate checks temporal generalization, cross-scanner precision, million-row lifecycle scaling, and real end-to-end patching.
 
 > [!NOTE]
-> All Layer 1 and Layer 2 numbers below come directly from the tracked benchmark scorecard at [`benchmarks/accuracy/accuracy_scorecard.json`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/benchmarks/accuracy/accuracy_scorecard.json) (`suite: vpp_accuracy_benchmark_v22`, `overall_gates.passed: true`). For the historical `v2.0` 12-table baseline and legacy `v1.x` runs, see [Benchmarks](Benchmarks.md); for model weights and calibration mechanics, see [ML Calibration and Benchmarks](ML%20Calibration%20and%20Benchmarks.md).
+> All Layer 1 and Layer 2 numbers below come directly from the tracked benchmark scorecard at [`benchmarks/accuracy/accuracy_scorecard.json`](https://github.com/NullEgress/VulnParse-Pin/blob/main/benchmarks/accuracy/accuracy_scorecard.json) (`suite: vpp_accuracy_benchmark_v22`, `overall_gates.passed: true`). For the historical `v2.0` 12-table baseline and legacy `v1.x` runs, see [Benchmarks](Benchmarks.md); for model weights and calibration mechanics, see [ML Calibration and Benchmarks](ML%20Calibration%20and%20Benchmarks.md).
 
 ---
 
@@ -211,14 +211,14 @@ All `11` supported CMDB, EDR, cloud, and discovery compilers were benchmarked on
 
 ### Public Sanitized Validation Report Pack & Offline Reproduction
 
-All 6 sanitized public validation reports—verified against `benchmarks/accuracy/accuracy_scorecard.json` using RFC 5737 test-net addresses and RFC 2606 domains—are published under [`examples/v22-accuracy-and-scale-reports/`](https://github.com/QT-Ashley/VulnParse-Pin/tree/main/examples/v22-accuracy-and-scale-reports):
+All 6 sanitized public validation reports—verified against `benchmarks/accuracy/accuracy_scorecard.json` using RFC 5737 test-net addresses and RFC 2606 domains—are published under [`examples/v22-accuracy-and-scale-reports/`](https://github.com/NullEgress/VulnParse-Pin/tree/main/examples/v22-accuracy-and-scale-reports):
 
-- [Validation Report Pack Index (`README.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/README.md)
-- [Accuracy Validation Report (`accuracy_validation_report.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/accuracy_validation_report.md)
-- [Per-Source Parser, Fusion, Overlay & CMDB Benchmark Report (`per_source_benchmark_report.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/per_source_benchmark_report.md)
-- [Operational Closed-Loop Simulation Report (`operational_closed_loop_simulation_report.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/operational_closed_loop_simulation_report.md)
-- [32 GB Full-Lifecycle Scaling Benchmark Report (`lifecycle_scaling_benchmark_report.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/lifecycle_scaling_benchmark_report.md)
-- [Structured Benchmark Summary JSON (`sanitized_v22_benchmark_summary.json`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/sanitized_v22_benchmark_summary.json)
+- [Validation Report Pack Index (`README.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/README.md)
+- [Accuracy Validation Report (`accuracy_validation_report.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/accuracy_validation_report.md)
+- [Per-Source Parser, Fusion, Overlay & CMDB Benchmark Report (`per_source_benchmark_report.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/per_source_benchmark_report.md)
+- [Operational Closed-Loop Simulation Report (`operational_closed_loop_simulation_report.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/operational_closed_loop_simulation_report.md)
+- [32 GB Full-Lifecycle Scaling Benchmark Report (`lifecycle_scaling_benchmark_report.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/lifecycle_scaling_benchmark_report.md)
+- [Structured Benchmark Summary JSON (`sanitized_v22_benchmark_summary.json`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/v22-accuracy-and-scale-reports/sanitized_v22_benchmark_summary.json)
 
 Reproduce the per-source benchmarks and verify the sanitized public report pack locally offline:
 

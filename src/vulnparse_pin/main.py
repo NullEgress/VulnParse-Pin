@@ -33,11 +33,13 @@ from vulnparse_pin.cli.commands import (
     EPSS_FEED,
     KEV_FEED,
     run_assets_command,
+    run_config_command,
     run_defer_command,
     run_demo_command,
     run_diff_command,
     run_export_command,
     run_gui_command,
+    run_init_command,
     run_intel_command,
     run_mcp_command,
     run_ml_command,
@@ -51,6 +53,7 @@ from vulnparse_pin.cli.errors import VppError
 from vulnparse_pin.core.classes.dataclass import FeedCachePolicy, RunContext, ScanResult
 from vulnparse_pin.core.classes.scoring_pol import ScoringPolicyV1
 from vulnparse_pin.io.pfhandler import FilePathError, FilePermissionError, PathLike
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 NVD_MIN_YEAR = 2002
 
@@ -116,11 +119,15 @@ def print_summary_banner(ctx: "RunContext", scan_result, output_file: Path = Non
     print(_format_optional_score("Average Operational Risk Score", avg_op, "Not Available (Insufficient Scoring Inputs)"))
     print(f" Scoring Coverage                 : {coverage_ratio:.2%}")
     print(f" # of Scored Findings             : {scored_count:,}")
-    if highest_asset:
+    safe_highest_asset = sanitize_terminal_text(highest_asset, multiline=False) if highest_asset else ""
+    if safe_highest_asset:
         if highest_asset_raw is not None:
-            print(f" Highest Risk Asset               : {highest_asset} (Score: {highest_asset_raw:.2f})")
+            print(f" Highest Risk Asset               : {safe_highest_asset} (Score: {highest_asset_raw:.2f})")
         else:
-            print(f" Highest Risk Asset               : {highest_asset} (Score: Not Computed (Insufficient Scoring Inputs))")
+            print(
+                f" Highest Risk Asset               : {safe_highest_asset} "
+                "(Score: Not Computed (Insufficient Scoring Inputs))"
+            )
     else:
         print(" Highest Risk Asset               : N/A")
     print("-" * 60)
@@ -133,14 +140,15 @@ def print_summary_banner(ctx: "RunContext", scan_result, output_file: Path = Non
     print("-" * 60)
     print(f"📊 Enriched Findings              : {enriched_findings:,}")
     if output_file:
-        print(f"📁 Output Location                : {output_file.parent}")
+        safe_out_parent = sanitize_terminal_text(output_file.parent, multiline=False)
+        print(f"📁 Output Location                : {safe_out_parent}")
 
     if sources:
         src_line = "🔗 Enrichment Sources             : "
         src_line += f"ExploitDB {'✅' if sources.get('exploitdb') else '❌'} | "
         src_line += f"KEV {'✅' if sources.get('kev') else '❌'} | "
         src_line += f"EPSS {'✅' if sources.get('epss') else '❌'} | "
-        nvd_status = sources.get("nvd", "❌")
+        nvd_status = sanitize_terminal_text(sources.get("nvd", "❌"), multiline=False)
         src_line += f"NVD {nvd_status}"
         print(src_line)
 
@@ -169,7 +177,7 @@ def print_summary_banner(ctx: "RunContext", scan_result, output_file: Path = Non
         f"Assets Analyzed: {total_assets:,},"
         f"Findings Triaged: {total_findings:,},"
         f"Average Risk Score: {avg_risk_log},"
-        f"Highest Risk Asset: {highest_asset if highest_asset else 'N/A'},"
+        f"Highest Risk Asset: {safe_highest_asset if safe_highest_asset else 'N/A'},"
         f"Critical: {band_counts.get('Critical', 0):,}, High: {band_counts.get('High', 0):,}, "
         f"Medium: {band_counts.get('Medium', 0):,}, Low: {band_counts.get('Low', 0):,}, "
         f"Informational: {band_counts.get('Informational', 0):,}"
@@ -331,6 +339,12 @@ def _flush_stdout_safe() -> bool:
         return False
 
 
+def _format_vpp_error_for_stderr(exc: VppError) -> str:
+    if exc.diagnostic is not None:
+        return exc.diagnostic.format_plain()
+    return f"[ERROR] {sanitize_terminal_text(exc.message, multiline=True)}"
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         args = get_args(argv)
@@ -340,6 +354,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except SystemExit as exc:
         _flush_stdout_safe()
         return int(exc.code) if isinstance(exc.code, int) else (1 if exc.code else 0)
+    except VppError as exc:
+        print(_format_vpp_error_for_stderr(exc), file=sys.stderr)
+        return exc.exit_code
+    except (FilePathError, FilePermissionError) as exc:
+        print(f"[ERROR] Path policy error: {sanitize_terminal_text(exc, multiline=True)}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"[ERROR] {sanitize_terminal_text(exc, multiline=True)}", file=sys.stderr)
+        return 1
 
     dispatch = {
         "scan": run_scan_command,
@@ -356,11 +379,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "assets": run_assets_command,
         "simulate": run_simulate_command,
         "triage": run_triage_command,
+        "init": run_init_command,
+        "config": run_config_command,
     }
 
     handler = dispatch.get(getattr(args, "command", ""))
     if handler is None:
-        print(f"[ERROR] Unknown command: {getattr(args, 'command', None)}", file=sys.stderr)
+        safe_cmd = sanitize_terminal_text(getattr(args, "command", None), multiline=False)
+        print(f"[ERROR] Unknown command: {safe_cmd}", file=sys.stderr)
         return 2
 
     try:
@@ -374,13 +400,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _flush_stdout_safe()
         return int(exc.code) if isinstance(exc.code, int) else (1 if exc.code else 0)
     except VppError as exc:
-        print(f"[ERROR] {exc.message}", file=sys.stderr)
+        print(_format_vpp_error_for_stderr(exc), file=sys.stderr)
         return exc.exit_code
     except (FilePathError, FilePermissionError) as exc:
-        print(f"[ERROR] Path policy error: {exc}", file=sys.stderr)
+        print(f"[ERROR] Path policy error: {sanitize_terminal_text(exc, multiline=True)}", file=sys.stderr)
         return 1
     except Exception as exc:
-        print(f"[ERROR] {exc}", file=sys.stderr)
+        print(f"[ERROR] {sanitize_terminal_text(exc, multiline=True)}", file=sys.stderr)
         return 1
 
 

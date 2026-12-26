@@ -1272,7 +1272,7 @@ def test_pillar4_scorecard_pinned_dependencies_and_manifest_version_parity(tmp_p
 
     compose_raw = (REPO_ROOT / "examples" / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
     assert f"v{__version__}" in compose_raw
-    assert f"ghcr.io/qt-ashley/vulnparse-pin:{__version__}" in compose_raw
+    assert f"ghcr.io/nullegress/vulnparse-pin:{__version__}" in compose_raw
     compose_doc = _YAML.load(compose_raw)
     for svc_name, svc in compose_doc["services"].items():
         assert svc["user"] == "10001:10001", f"compose:{svc_name} must run as 10001:10001"
@@ -1287,7 +1287,7 @@ def test_pillar4_scorecard_pinned_dependencies_and_manifest_version_parity(tmp_p
     assert pod_spec["securityContext"]["runAsNonRoot"] is True
     assert pod_spec["securityContext"]["runAsUser"] == 10001
     container = pod_spec["containers"][0]
-    assert container["image"] == f"ghcr.io/qt-ashley/vulnparse-pin:{__version__}"
+    assert container["image"] == f"ghcr.io/nullegress/vulnparse-pin:{__version__}"
     assert container["securityContext"]["allowPrivilegeEscalation"] is False
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]

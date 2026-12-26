@@ -285,15 +285,21 @@ def _rpc_post_with_headers(
     method: str,
     params: Optional[Dict[str, Any]] = None,
     *,
-    extra_headers: Optional[Dict[str, str]] = None,
+    extra_headers: Optional[Dict[str, Optional[str]]] = None,
 ) -> Tuple[int, Dict[str, str], Dict[str, Any]]:
     body = json.dumps({"method": method, "params": params or {}}).encode("utf-8")
     hdrs: Dict[str, str] = {
         "Content-Type": "application/json",
         "X-VPP-CSRF": csrf_token,
+        "Origin": f"http://127.0.0.1:{port}",
     }
     if extra_headers:
-        hdrs.update(extra_headers)
+        for k, v in extra_headers.items():
+            if v is None:
+                for existing_k in [ek for ek in hdrs if ek.lower() == k.lower()]:
+                    hdrs.pop(existing_k, None)
+            else:
+                hdrs[k] = v
     status, resp_headers, raw = _http_call(port, "POST", "/api/rpc", headers=hdrs, body=body)
     return status, resp_headers, json.loads(raw.decode("utf-8"))
 

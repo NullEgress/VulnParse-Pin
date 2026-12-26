@@ -1465,7 +1465,7 @@ def test_p1_erg_readme_field_testers_discussions_url() -> None:
     assert heading in readme_text
     section_after = readme_text.split(heading, 1)[1]
     section_body = section_after.split("\n## ", 1)[0]
-    expected_url = "https://github.com/QT-Ashley/VulnParse-Pin/discussions"
+    expected_url = "https://github.com/NullEgress/VulnParse-Pin/discussions"
     assert expected_url in section_body
     assert f"({expected_url})" in section_body
 
@@ -2024,6 +2024,7 @@ def test_p2_ops_gui_occ_decisions_etag_if_match_and_expected_sha256(tmp_path: Pa
             "/api/rpc",
             headers={
                 "Content-Type": "application/json",
+                "Origin": f"http://127.0.0.1:{port}",
                 "X-VPP-CSRF": csrf,
                 "If-Match": f'"{d_sha1}"',
             },
@@ -2061,6 +2062,7 @@ def test_p2_ops_gui_occ_decisions_etag_if_match_and_expected_sha256(tmp_path: Pa
             "/api/rpc",
             headers={
                 "Content-Type": "application/json",
+                "Origin": f"http://127.0.0.1:{port}",
                 "X-VPP-CSRF": csrf,
                 "If-Match": f'"{d_sha1}"',
             },
@@ -2092,7 +2094,11 @@ def test_p2_ops_gui_occ_decisions_etag_if_match_and_expected_sha256(tmp_path: Pa
             port,
             "POST",
             "/api/rpc",
-            headers={"Content-Type": "application/json", "X-VPP-CSRF": csrf},
+            headers={
+                "Content-Type": "application/json",
+                "Origin": f"http://127.0.0.1:{port}",
+                "X-VPP-CSRF": csrf,
+            },
             body=json.dumps(
                 {
                     "method": "gui_propose_deferral",
@@ -2124,7 +2130,11 @@ def test_p2_ops_gui_occ_decisions_etag_if_match_and_expected_sha256(tmp_path: Pa
             port,
             "POST",
             "/api/rpc",
-            headers={"Content-Type": "application/json", "X-VPP-CSRF": csrf},
+            headers={
+                "Content-Type": "application/json",
+                "Origin": f"http://127.0.0.1:{port}",
+                "X-VPP-CSRF": csrf,
+            },
             body=json.dumps(
                 {
                     "method": "gui_propose_deferral",

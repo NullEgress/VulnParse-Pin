@@ -283,6 +283,7 @@ def _rpc_post(
         headers={
             "Content-Type": "application/json",
             "X-VPP-CSRF": csrf_token,
+            "Origin": f"http://127.0.0.1:{port}",
         },
         body=payload,
     )

@@ -80,6 +80,10 @@ from vulnparse_pin.cli.subcommands.export_verify_cmd import (
     run_export_command,
     run_verify_command,
 )
+from vulnparse_pin.cli.subcommands.init_config_cmd import (
+    run_config_command,
+    run_init_command,
+)
 from vulnparse_pin.cli.subcommands.intel_cmd import run_intel_command
 from vulnparse_pin.cli.subcommands.intel_health import (
     _ALLOWED_SQLITE_TABLES,

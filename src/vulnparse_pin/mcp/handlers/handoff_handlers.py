@@ -78,6 +78,7 @@ class McpHandoffHandlersMixin:
             norm_bdir = self.pfh.normalize(raw_bdir)
             if self.pfh.enforce_roots_on_write:
                 self.pfh._assert_within_roots(norm_bdir, "Agent PR bundle directory")
+            self._assert_export_target_not_protected(norm_bdir)
             validate_uncreated_ancestor(
                 norm_bdir,
                 label="Agent PR bundle directory",

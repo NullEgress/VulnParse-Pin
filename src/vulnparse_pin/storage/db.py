@@ -204,9 +204,14 @@ def _regular_file_size_fail_closed(path: Path, *, label: str) -> int:
 
 def _check_no_symlinks_or_loops(target: Path, *, label: str) -> None:
     """Fail closed if any path segment or the target path is a symlink/loop."""
-    raw = target.expanduser()
+    raw_str = os.fspath(target) if isinstance(target, os.PathLike) else str(target)
+    if not isinstance(raw_str, str) or "\x00" in raw_str:
+        raise ValueError(f"Refusing path containing NUL byte for {label}.")
+    raw = Path(raw_str).expanduser()
     if not raw.is_absolute():
         raw = Path(os.getcwd()) / raw
+    if "\x00" in str(raw):
+        raise ValueError(f"Refusing path containing NUL byte for {label}.")
 
     anchor = Path(raw.anchor) if raw.anchor else Path("/")
     parts = raw.parts[1:] if raw.anchor else raw.parts
@@ -215,15 +220,32 @@ def _check_no_symlinks_or_loops(target: Path, *, label: str) -> None:
         if part in ("", "."):
             continue
         if part == "..":
+            try:
+                st_cur = os.lstat(cur)
+            except FileNotFoundError:
+                pass
+            except NotADirectoryError as exc:
+                raise ValueError(f"Refusing non-directory intermediate in {label}: {cur}") from exc
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+                    raise ValueError(f"Refusing symlink loop in {label}: {cur}") from exc
+                raise ValueError(f"Could not inspect {label} for symlinks: {cur}") from exc
+            else:
+                if stat.S_ISLNK(st_cur.st_mode):
+                    raise ValueError(f"Refusing symlink {label}: {cur}")
+                if not stat.S_ISDIR(st_cur.st_mode):
+                    raise ValueError(f"Refusing non-directory intermediate before '..' in {label}: {cur}")
             cur = cur.parent
             continue
         cur = cur / part
         try:
             st = os.lstat(cur)
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"Refusing non-directory intermediate in {label}: {cur}") from exc
         except OSError as exc:
-            if exc.errno == errno.ELOOP:
+            if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
                 raise ValueError(f"Refusing symlink loop in {label}: {cur}") from exc
             raise ValueError(f"Could not inspect {label} for symlinks: {cur}") from exc
         if stat.S_ISLNK(st.st_mode):
@@ -433,13 +455,13 @@ def mkdir_parents_pinned(
     """
     dmode: Optional[int] = _validate_posix_mode(mode, label="dir_mode") if mode is not None else None
     raw = Path(dir_path).expanduser()
-    abs_p = Path(os.path.normpath(os.path.abspath(str(raw))))
     try:
-        _check_no_symlinks_or_loops(abs_p, label=label)
+        _check_no_symlinks_or_loops(raw, label=label)
     except ValueError as exc:
         if error_cls is ValueError:
             raise
         raise error_cls(str(exc)) from exc
+    abs_p = Path(os.path.normpath(os.path.abspath(str(raw))))
     if (
         os.name != "posix"
         or not _dir_fd_supported(os.mkdir)

@@ -1,12 +1,12 @@
 # Threat Model
 
-This threat model defines the **v2.2.0** (`Apache-2.0`) attack surfaces, trust boundaries, mitigations, and residual risks for VulnParse-Pin (`vpp`) deployments.
+This threat model defines the **v2.2.1** (`Apache-2.0`) attack surfaces, trust boundaries, mitigations, and residual risks for VulnParse-Pin (`vpp`) deployments.
 
 ## Scope
 
 In scope:
 
-- Local workstation, container, Kubernetes/systemd, and CI/CD execution across all 14 subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`)
+- Local workstation, container, Kubernetes/systemd, and CI/CD execution across all 16 subcommands (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`)
 - Streaming ingestion of untrusted scanner files (XML, SARIF 2.1.0, OCSF `.json`/`.jsonl`/`.gz`, JSONL, CSV, JSON), VEX documents (`--vex` OpenVEX v0.2.0 / CycloneDX 1.5/1.6), offline CMDB/cloud inventory exports (`netbox-json`, `netbox-csv`, `aws-ec2`, `gcp-compute`, `azure-vm`, `servicenow-json`, `qualys-asset-xml`, `qualys-asset-json`, `crowdstrike-hosts-json`, `csv`, `nmap-xml`), and BOD 26-04 forensic triage kits/archives (`vpp triage`)
 - Persistent 17-table DuckDB `.vpp.db` workspace and `.wal`/`.tmp` sidecars
 - Threat-intelligence feed retrieval (`FeedCacheManager`, pinned-IP HTTPS refresh) and 6 SQLite indexes (`nvd`, `epss`, `kev`, `ghsa`, `osv`, `vulncheck_euvd`)
@@ -29,7 +29,7 @@ Out of scope:
 - **Trusted Runtime:** Local Python process, `PermFileHandler` (`0o600`/`0o700`), DuckDB `.vpp.db` workspace, per-process `X-VPP-CSRF` token, and HMAC keys (`VP_FEED_CACHE_HMAC_KEY`, `VP_SQLITE_HMAC_KEY`, `VP_WEBHOOK_HMAC_KEY`, `VP_MODEL_HMAC_KEY`, `VP_HANDOFF_HMAC_KEY`, `VP_TRIAGE_HMAC_KEY`).
 - **Output Sinks:** Analyst browsers (HTML Dossiers/Roadmaps, `vpp gui`, standalone `simulator-html`), SEP-1865 MCP host iframes (`ui://vpp/workbench.html`), MCP tool responses (framed by `prompt_sanitization.py`), Markdown renderers (GitHub/GitLab PR comments, `PR_BRIEF.md`), spreadsheet tools (CSV), `RemediationHandoff@1.0` consumers, and HTTPS webhook receivers.
 
-## Primary Threat Scenarios & v2.2.0 Mitigations
+## Primary Threat Scenarios & v2.2.1 Mitigations
 
 1. **XXE, DTD Expansion, & Malformed XML / Encoding Smuggling**
    - **Mitigation:** `defusedxml` is absent; `_xml_security.py` runs `inspect_xml_prolog()` (up to 1 MiB, including BOM-less UTF-16LE/BE & UTF-32) rejecting `<!ENTITY`/`SYSTEM`/`PUBLIC`/internal subsets, and `safe_iterparse()` runs `lxml.etree.iterparse` (`resolve_entities=False`, `no_network=True`, `load_dtd=False`, `huge_tree=False`) with full-subtree `assert_no_entity_nodes()`.

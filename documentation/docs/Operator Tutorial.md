@@ -1,6 +1,6 @@
 # VulnParse-Pin (`vpp`) Operator Tutorial
 
-> **Audience & Scope:** An end-to-end engineering walkthrough of **VulnParse-Pin `v2.2.0` (`Apache-2.0`)**—from the 60-second offline demo to multi-scanner & OCSF cloud canonicalization, 5-tier `assets.yaml`/`assets.d/` matching & `vpp assets` CMDB automation, VEX (`--vex`) + VulnCheck KEV++/ENISA EUVD enrichment, dual-track `Scoring@3.0` + `BOD 26-04` SSVC triage, `Remediation@1.0` simulation & `RemediationHandoff@1.0` closed-loop verification, browser (`vpp gui`) and terminal (`vpp ui`) investigation, GitOps `decisions.d/` drift gates (`vpp diff --re-enrich --verify-handoff`), Decision Defense Dossiers, read-only `vpp verify`, and air-gapped / `--read-only` container operations.
+> **Audience & Scope:** An end-to-end engineering walkthrough of **VulnParse-Pin `v2.2.1` (`Apache-2.0`)**—from the 60-second offline demo to multi-scanner & OCSF cloud canonicalization, 5-tier `assets.yaml`/`assets.d/` matching & `vpp assets` CMDB automation, VEX (`--vex`) + VulnCheck KEV++/ENISA EUVD enrichment, dual-track `Scoring@3.0` + `BOD 26-04` SSVC triage, `Remediation@1.0` simulation & `RemediationHandoff@1.0` closed-loop verification, browser (`vpp gui`) and terminal (`vpp ui`) investigation, GitOps `decisions.d/` drift gates (`vpp diff --re-enrich --verify-handoff`), Decision Defense Dossiers, read-only `vpp verify`, and air-gapped / `--read-only` container operations.
 >
 > Looking for a 60-second quickstart checklist first? Start with [Getting Started In 5 Minutes](Getting%20Started%20In%205%20Minutes.md), then come back here for the deeper mental model and hands-on labs.
 
@@ -39,11 +39,12 @@ Before touching client scans or downloading external feeds, run the **100% offli
 mkdir -p /tmp/vpp-tour && cd /tmp/vpp-tour
 
 # Launches two seeded runs (demo-baseline -> demo-current), exports reports
-# (including remediation_simulator.html), and opens the Textual TUI against .vpp-demo.db:
-vpp demo
-
-# Or launch the built-in 8-tab browser GUI (works on core install; read-only on 127.0.0.1:8787):
+# (including remediation_simulator.html), and opens the default built-in 8-tab
+# browser GUI (zero extra dependencies; read-only on 127.0.0.1:8787):
 vpp demo --gui
+
+# Or open the optional Textual terminal UI over SSH/headless terminals (requires vulnparse-pin[ui]):
+vpp demo
 ```
 
 Or run headlessly first so you can inspect CLI output, examine generated artifacts (`dossier.md`, `dossier.html`, `executive_roadmap.html`, `remediation_simulator.html`, and `runmanifest.json`), and launch `vpp gui` or `vpp ui` afterward (`--gui` cannot be combined with `--no-ui`):
@@ -81,9 +82,26 @@ vpp demo --no-ui --profile bod-26-04 --output-dir ./vpp_demo_output --db ./.vpp-
 > [!IMPORTANT]
 > **`--nmap` vs. Positional `nmap.xml`:** Passing `nmap.xml` **with `--nmap`** enriches hosts discovered by Nessus/Trivy/Qualys/Nuclei with confirmed open ports for exposure scoring and SSVC tie-breaks (`NmapAdapter@1.0` — see [Nmap Context Deep Dive](Nmap%20Context%20Deep%20Dive.md)). Passing `nmap.xml` positionally (`vpp scan nmap.xml`) only creates informational port-exposure findings unless Nmap NSE vulnerability scripts were included.
 
+### Workspace Setup With `vpp init` & `vpp.toml`
+
+To avoid repeating `--db`, `--assets`, `--decisions`, `--profile`, `--output-dir`, and `--format` on every command, initialize a local workspace config (`vpp.toml`) and starter overlay directories (`assets.d/` and `decisions.d/`):
+
+```bash
+# Interactive 5-question setup wizard (fails closed with exit 2 on non-TTY without --non-interactive/--persona)
+vpp init
+
+# Inspect effective defaults and where each setting came from (CLI vs. vpp.toml vs. built-in default)
+vpp config show
+
+# Read-only validation of vpp.toml and referenced paths
+vpp init --check
+```
+
+`vpp.toml` only allows safe operational defaults—privileged flags such as `--allow-write`, non-loopback binds, secrets, and `--mcp-scopes` must always be passed explicitly on the CLI or environment. Pass `--no-config` on any command to bypass `vpp.toml`.
+
 ### 5-Tier Canonical Asset Matching (`assets.yaml`)
 
-Define your inventory rules once using [assets.example.yaml](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/configs/assets.example.yaml) and [Configs](Configs.md):
+Define your inventory rules once using [assets.example.yaml](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/configs/assets.example.yaml) and [Configs](Configs.md):
 
 1. **Tier 1 (`asset_id` / `aliases`):** Bridge disjoint scanner identifiers onto one asset — for example mapping IP `"203.0.113.10"`, FQDN `"api.example.org"`, URL `"https://api.example.org"`, and container `"ghcr.io/example/edge-api"` into one `aid_v2_edge_api_prod`.
 2. **Tier 2 (Exact Match):** Exact `hostnames`, `uris`, `images`, or source `repos`.
@@ -144,9 +162,15 @@ Every score carries an auditable JSON `score_trace` broken down component-by-com
 
 ## 4. Lab 4 — Mastering the Browser GUI (`vpp gui`) & Textual TUI (`vpp ui`)
 
-### Built-In Browser Workbench (`vpp gui` — Zero Optional Extras)
+### Built-In Browser Workbench (`vpp gui` — Default Local Workbench, Zero Extra Dependencies)
 
-Included in the core install (no `[ui]` or `[mcp]` extra needed), `vpp gui` launches a hardened stdlib HTTP server (`127.0.0.1:8787`, read-only by default, with `--allowed-host`, `Sec-Fetch-Site`, `Origin`, `Referer`, `X-VPP-CSRF`, and `ETag`/`If-Match` `409 Conflict` guards) serving the unified 8-tab zero-CDN HTML/JS workbench (`Overview`, `What-If Simulator`, `Findings & Trace`, `Assets & Shadow IT`, `Deferrals & Waivers`, `Diff & Drift`, `Exports & Proof`, `Forensic Triage`), including the **Handoff Builder**, **Shadow-IT Quick-Tag**, **Copy GitOps Fragment YAML**, and **Forensic Triage** (live Copy CLI bar, read-only plan preview, Markdown/script inspector, and `--allow-write` plan/pack/verify):
+Included in the core install (no `[ui]` or `[mcp]` extra needed), `vpp gui` is the default local interactive workbench. It launches a hardened stdlib HTTP server (`127.0.0.1:8787`, read-only by default, with `--allowed-host`, `Sec-Fetch-Site`, `Origin`, `Referer`, `X-VPP-CSRF`, and `ETag`/`If-Match` `409 Conflict` guards) serving the unified 8-tab zero-CDN HTML/JS workbench (`Overview`, `What-If Simulator`, `Findings & Trace`, `Assets & Shadow IT`, `Deferrals & Waivers`, `Diff & Drift`, `Exports & Proof`, `Forensic Triage`), including the **Handoff Builder**, **Shadow-IT Quick-Tag**, **Copy GitOps Fragment YAML**, and **Forensic Triage** (live Copy CLI bar, read-only plan preview, Markdown/script inspector, and `--allow-write` plan/pack/verify).
+
+Key operator aids built into `vpp gui`:
+
+- **Workspace & Mode Header:** Clearly shows **`Read-Only Mode`** vs. **`Writable Mode (--allow-write)`** along with basename-only **`DB:`** and **`Config:`** pills.
+- **7 Inline Plain-English Glossary Tooltips:** Built-in hover explanations for **`Track A`**, **`Track B`**, **`Pre-KEV`**, **`Shadow ML`**, **`OCC ETag`**, **`UNVERIFIED_ASSET_MISSING`**, and **`VEX_CONFLICT_OVERRIDE`**.
+- **Non-Destructive `409 Conflict` Banner:** If an external edit modifies `assets` or `decisions` on disk before you save, `vpp gui` preserves your pending browser edits and shows an **`OCC ETag`** alert banner with a **`Reload Latest State`** button.
 
 ```bash
 # Read-only exploration of .vpp-demo.db
@@ -157,7 +181,7 @@ vpp gui --db .vpp-demo.db
 vpp gui --db .vpp.db --assets assets.d/ --decisions decisions.d/ --allow-write
 ```
 
-### Interactive Terminal TUI (`vpp ui` — Requires `[ui]`)
+### Interactive Terminal TUI (`vpp ui` — Optional SSH / Headless Extra: `vulnparse-pin[ui]`)
 
 Launch the Textual workbench against any DuckDB workspace (defaults to `.vpp.db`, automatically preferring the newest non-empty run if the latest run had zero findings):
 
@@ -189,11 +213,17 @@ vpp ui --db .vpp-demo.db --decisions decisions.yaml --output-dir ./exports
 
 ## 5. Lab 5 — Assumption-Bound Deferrals (`vpp defer`) & Continuous Drift (`vpp diff --re-enrich`)
 
-Instead of static *"ignore forever"* spreadsheets, [decisions.example.yaml](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/configs/decisions.example.yaml) binds every `deferred`, `accepted`, or `mitigated` record to explicit **validity predicates**:
+Instead of static *"ignore forever"* spreadsheets, [decisions.example.yaml](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/configs/decisions.example.yaml) binds every `deferred`, `accepted`, or `mitigated` record to explicit **validity predicates**.
+
+On a local interactive terminal, run bare `vpp defer` to launch the guided **Interactive Deferral Wizard**: it defaults to **Option 1** (writing a standalone GitOps fragment `decisions.d/<id>.yaml` with zero DB write), offers **Option 2** (upserting into `--decisions` with automatic OCC SHA-256 checking, using `absent` when the file does not yet exist), shows a **Decision Preview**, and prints the exact shell-quoted `vpp defer --non-interactive ...` CLI command for audit logs and PR descriptions. In CI or non-TTY environments (or with `--non-interactive`), omitting required flags fails closed immediately with **exit code `2`** (`VPP_NON_TTY_INTERACTIVE_BLOCKED`).
 
 ```bash
-# Upsert a deferral via CLI and immediately re-evaluate the latest run in .vpp.db:
+# Guided interactive TTY wizard (defaults to GitOps fragment decisions.d/<id>.yaml)
+vpp defer
+
+# Explicit non-interactive deferral via CLI, immediately re-evaluating the latest run in .vpp.db:
 vpp defer \
+  --non-interactive \
   --asset "*203.0.113.10*" \
   --id CVE-2024-3094 \
   --status deferred \
@@ -206,7 +236,7 @@ vpp defer \
   --db .vpp.db
 ```
 
-You can now run scheduled threat-intel drift checks **without retaining or re-parsing raw scanner XML/SARIF files** (see [scheduled-kev-drift-check.sh](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/workflows/scheduled-kev-drift-check.sh)):
+You can now run scheduled threat-intel drift checks **without retaining or re-parsing raw scanner XML/SARIF files** (see [scheduled-kev-drift-check.sh](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/workflows/scheduled-kev-drift-check.sh)):
 
 ```bash
 # 1. Refresh threat-intel SQLite caches (or pass --years 2021-2026 for NVD history)
@@ -256,13 +286,13 @@ If `CVE-2024-3094` enters CISA KEV or crosses `epss > 0.02` in your refreshed ca
 
 ## 7. Lab 7 — Air-Gapped Enclaves, Signed Webhooks, & Hardened Containers
 
-- **Air-Gapped HMAC Bundles ([airgapped-sync-and-scan.sh](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/workflows/airgapped-sync-and-scan.sh)):** Set `VP_FEED_CACHE_HMAC_KEY` + `VP_SQLITE_HMAC_KEY` on connected staging (`vpp intel sync --feed all --portable`), verify via read-only `vpp intel status --portable --json`, transfer `./data/cache`, and run offline scans inside the enclave with **`--portable --enforce-root-read`**. Always pair `--enforce-root-read` with `--portable` when scanning inputs under `$PWD`; tampered SQLite, feed, or NVD sidecars fail closed (`exit 1`) before auto-quarantine or scoring (see [Security Features](Security%20Features.md)).
+- **Air-Gapped HMAC Bundles ([airgapped-sync-and-scan.sh](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/workflows/airgapped-sync-and-scan.sh)):** Set `VP_FEED_CACHE_HMAC_KEY` + `VP_SQLITE_HMAC_KEY` on connected staging (`vpp intel sync --feed all --portable`), verify via read-only `vpp intel status --portable --json`, transfer `./data/cache`, and run offline scans inside the enclave with **`--portable --enforce-root-read`**. Always pair `--enforce-root-read` with `--portable` when scanning inputs under `$PWD`; tampered SQLite, feed, or NVD sidecars fail closed (`exit 1`) before auto-quarantine or scoring (see [Security Features](Security%20Features.md)).
 - **Signed Webhooks:** Passing `--webhook-endpoint https://... --webhook-oal-filter P1` emits canonical `vpp.topn.summary` JSON signed with `VP_WEBHOOK_HMAC_KEY` (`X-VPP-Signature: sha256=...`, `X-VPP-Timestamp`, `X-VPP-Nonce`), excludes validly suppressed findings while still alerting on `DEFERRED_INVALIDATED`, enforces HTTPS + no redirects + SSRF/DNS-rebinding checks, logs a `WEBHOOK_DELIVERY` ledger event, and fails closed if the signing key environment variable is missing.
 - **Hardened Portable Container (`ghcr.io` / `Dockerfile`):**
   ```bash
   docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
     --tmpfs /tmp:rw,noexec,nosuid -v "$PWD:/work" -v "vpp-cache:/cache" \
-    ghcr.io/qt-ashley/vulnparse-pin:2.2.0 demo --no-ui --output-dir /work/vpp_demo_output
+    ghcr.io/nullegress/vulnparse-pin:2.2.1 demo --no-ui --output-dir /work/vpp_demo_output
   ```
   See [Deployment Options](Deployment%20Options.md) for `vpp gui` deployment, `VPP_DUCKDB_MEMORY_LIMIT` / `VPP_DUCKDB_THREADS` resource tuning, Docker Compose stacks, Kubernetes `CronJob` drift gates, and hardened `systemd` units.
 

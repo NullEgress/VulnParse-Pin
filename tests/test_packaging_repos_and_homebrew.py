@@ -1510,7 +1510,7 @@ def test_homebrew_bottle_tarball_layout_and_formula_render(tmp_path: Path) -> No
     sha_lin_arm = "c" * 64
     formula_rb = hb.render_formula(
         version="2.1.0",
-        sdist_url="https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v2.1.0/vulnparse_pin-2.1.0.tar.gz",
+        sdist_url="https://github.com/NullEgress/VulnParse-Pin/releases/download/v2.1.0/vulnparse_pin-2.1.0.tar.gz",
         sdist_sha256=sha_sdist,
         bottle_sha256s={
             "arm64_sequoia": sha_mac,
@@ -1521,7 +1521,7 @@ def test_homebrew_bottle_tarball_layout_and_formula_render(tmp_path: Path) -> No
     assert "class VulnparsePin < Formula" in formula_rb
     assert 'license "Apache-2.0"' in formula_rb
     assert 'depends_on "python@3.12"' in formula_rb
-    assert 'root_url "https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v2.1.0"' in formula_rb
+    assert 'root_url "https://github.com/NullEgress/VulnParse-Pin/releases/download/v2.1.0"' in formula_rb
     assert f'sha256 cellar: :any_skip_relocation, arm64_sequoia: "{sha_mac}"' in formula_rb
     assert f'sha256 cellar: :any_skip_relocation, x86_64_linux: "{sha_lin_x64}"' in formula_rb
     assert f'sha256 cellar: :any_skip_relocation, arm64_linux: "{sha_lin_arm}"' in formula_rb
@@ -1626,7 +1626,7 @@ def test_homebrew_bottle_lazy_cli_assets_and_symlinked_wrapper_execution(tmp_pat
 def test_homebrew_adversarial_injection_copyleft_and_symlink_rejections(tmp_path: Path) -> None:
     """Reject Ruby string/interpolation injection, invalid bottle tags, short SHA-256, copyleft deps, and symlinks."""
     good_sha = "0" * 64
-    good_url = "https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v2.1.0/vulnparse_pin-2.1.0.tar.gz"
+    good_url = "https://github.com/NullEgress/VulnParse-Pin/releases/download/v2.1.0/vulnparse_pin-2.1.0.tar.gz"
 
     # Ruby injection payloads in URL
     for bad_url in (
@@ -2218,7 +2218,7 @@ def test_b_p1_3_and_b_p2_3_homebrew_audit_fail_closed_and_output_symlink_refusal
                 "--version",
                 "2.1.0",
                 "--sdist-url",
-                "https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v2.1.0/vulnparse_pin-2.1.0.tar.gz",
+                "https://github.com/NullEgress/VulnParse-Pin/releases/download/v2.1.0/vulnparse_pin-2.1.0.tar.gz",
                 "--sdist-sha256",
                 "a" * 64,
                 "--bottle-sha256",
@@ -2255,8 +2255,8 @@ def test_b_p2_3_trailing_newline_regex_rejection_across_all_three_packaging_scri
     with pytest.raises(ValueError):
         hb.validate_sha256(("a" * 64) + "\n")
     with pytest.raises(ValueError):
-        hb.validate_sdist_url("https://github.com/QT-Ashley/VulnParse-Pin/v2.1.0.tar.gz\n")
-    assert hb.HTTPS_URL_RE.match("https://github.com/QT-Ashley/VulnParse-Pin/v2.1.0.tar.gz\n") is None
+        hb.validate_sdist_url("https://github.com/NullEgress/VulnParse-Pin/v2.1.0.tar.gz\n")
+    assert hb.HTTPS_URL_RE.match("https://github.com/NullEgress/VulnParse-Pin/v2.1.0.tar.gz\n") is None
 
     # r2_sync.py
     with pytest.raises(ValueError):
@@ -2298,15 +2298,15 @@ def test_b_p1_2_b_p1_3_b_p2_1_workflows_dockerfiles_and_prerelease_ghcr_tags(tmp
     gh_out_pre.write_text("", encoding="utf-8")
     env_pre = dict(
         os.environ,
-        GITHUB_REPOSITORY="QT-Ashley/VulnParse-Pin",
+        GITHUB_REPOSITORY="NullEgress/VulnParse-Pin",
         RELEASE_TAG="v2.1.0-rc1",
         GITHUB_OUTPUT=str(gh_out_pre),
     )
     p_pre = subprocess.run(["bash", "-c", meta_step["run"]], env=env_pre, capture_output=True, text=True, check=False)
     assert p_pre.returncode == 0, p_pre.stderr
     out_pre = gh_out_pre.read_text(encoding="utf-8")
-    assert "ghcr.io/qt-ashley/vulnparse-pin:2.1.0-rc1" in out_pre
-    assert "ghcr.io/qt-ashley/vulnparse-pin:v2.1.0-rc1" in out_pre
+    assert "ghcr.io/nullegress/vulnparse-pin:2.1.0-rc1" in out_pre
+    assert "ghcr.io/nullegress/vulnparse-pin:v2.1.0-rc1" in out_pre
     assert ":latest" not in out_pre
     assert "vulnparse-pin:2\n" not in out_pre
     assert "vulnparse-pin:2.1\n" not in out_pre
@@ -2315,16 +2315,16 @@ def test_b_p1_2_b_p1_3_b_p2_1_workflows_dockerfiles_and_prerelease_ghcr_tags(tmp
     gh_out_stable.write_text("", encoding="utf-8")
     env_stable = dict(
         os.environ,
-        GITHUB_REPOSITORY="QT-Ashley/VulnParse-Pin",
+        GITHUB_REPOSITORY="NullEgress/VulnParse-Pin",
         RELEASE_TAG="v2.1.0",
         GITHUB_OUTPUT=str(gh_out_stable),
     )
     p_stable = subprocess.run(["bash", "-c", meta_step["run"]], env=env_stable, capture_output=True, text=True, check=False)
     assert p_stable.returncode == 0, p_stable.stderr
     out_stable = gh_out_stable.read_text(encoding="utf-8")
-    assert "ghcr.io/qt-ashley/vulnparse-pin:latest" in out_stable
-    assert "ghcr.io/qt-ashley/vulnparse-pin:2\n" in out_stable
-    assert "ghcr.io/qt-ashley/vulnparse-pin:2.1\n" in out_stable
+    assert "ghcr.io/nullegress/vulnparse-pin:latest" in out_stable
+    assert "ghcr.io/nullegress/vulnparse-pin:2\n" in out_stable
+    assert "ghcr.io/nullegress/vulnparse-pin:2.1\n" in out_stable
 
     # B-P2-1: docs-pages.yml cancels only PR builds and deploys strictly from refs/heads/main
     assert docs["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
@@ -3301,7 +3301,7 @@ def test_homebrew_single_hyphen_release_url_parity_and_verify_bottle_dir(tmp_pat
                     "--version",
                     ver,
                     "--sdist-url",
-                    f"https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v{ver}/vulnparse_pin-{ver}.tar.gz",
+                    f"https://github.com/NullEgress/VulnParse-Pin/releases/download/v{ver}/vulnparse_pin-{ver}.tar.gz",
                     "--sdist-sha256",
                     "a" * 64,
                     "--bottle-metadata-dir",
@@ -3364,7 +3364,7 @@ def test_homebrew_single_hyphen_release_url_parity_and_verify_bottle_dir(tmp_pat
                 "--version",
                 ver,
                 "--sdist-url",
-                f"https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v{ver}/vulnparse_pin-{ver}.tar.gz",
+                f"https://github.com/NullEgress/VulnParse-Pin/releases/download/v{ver}/vulnparse_pin-{ver}.tar.gz",
                 "--sdist-sha256",
                 "a" * 64,
                 "--bottle-metadata-dir",
@@ -3375,7 +3375,7 @@ def test_homebrew_single_hyphen_release_url_parity_and_verify_bottle_dir(tmp_pat
         )
 
     # 2f. Hostname-only GHCR root_url rejection (CodeQL py/incomplete-url-substring-sanitization)
-    orig_root_decl = f'root_url "https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v{ver}"'
+    orig_root_decl = f'root_url "https://github.com/NullEgress/VulnParse-Pin/releases/download/v{ver}"'
     assert orig_root_decl in good_formula
     for ghcr_url in (
         f"https://ghcr.io/v2/homebrew/core/vulnparse-pin/blobs/v{ver}",
@@ -3387,7 +3387,7 @@ def test_homebrew_single_hyphen_release_url_parity_and_verify_bottle_dir(tmp_pat
 
     path_ghcr_formula = good_formula.replace(
         orig_root_decl,
-        f'root_url "https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v{ver}-ghcr.io"',
+        f'root_url "https://github.com/NullEgress/VulnParse-Pin/releases/download/v{ver}-ghcr.io"',
     )
     assert hb.verify_rendered_formula_assets(formula_text=path_ghcr_formula, bottle_dir=good_dir, version=ver) == 1
 

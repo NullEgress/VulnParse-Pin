@@ -1,6 +1,6 @@
 # Getting Started In 5 Minutes
 
-This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready Decision Defense Dossier, an Executive Client Roadmap, an interactive Remediation Simulator, a browser or terminal workbench, and a verified `RunManifest` in VulnParse-Pin **v2.2.0** (`Apache-2.0`).
+This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready Decision Defense Dossier, an Executive Client Roadmap, an interactive Remediation Simulator, a browser or terminal workbench, and a verified `RunManifest` in VulnParse-Pin **v2.2.1** (`Apache-2.0`).
 
 > [!TIP]
 > **Pick Your 5-Minute Role Profile:** Want a tailored copy-paste workflow for your exact job function? Jump straight to:
@@ -12,24 +12,26 @@ This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready
 
 ## 1) Install
 
-The core install already includes the **zero-dependency browser workbench (`vpp gui`)**, offline ML inference (`ACI@3.0`, `Pre-KEV`, and `triage_archetype@1.0` / `triage_archetype_v1_core`), `Remediation@1.0`, CISA BOD 26-04 3-day forensic triage (`vpp triage`), and the stdlib MCP server (`vpp mcp`). Install with optional `[ui]` only if you also want the Textual terminal UI (`vpp ui`):
-
-```bash
-pipx install "vulnparse-pin[ui]"
-```
-
-For headless CI/automation or browser-GUI-only workstations (without Textual `[ui]`):
+The core install (`vulnparse-pin`) already includes the **full 16-subcommand CLI**, the **default zero-dependency local browser workbench (`vpp gui`)**, offline ML inference (`ACI@3.0`, `Pre-KEV`, and `triage_archetype@1.0` / `triage_archetype_v1_core`), `Remediation@1.0`, CISA BOD 26-04 3-day forensic triage (`vpp triage`), and the stdlib MCP server (`vpp mcp`):
 
 ```bash
 pipx install vulnparse-pin
 ```
 
+Install the optional `[ui]` extra only if you also want the **Textual terminal UI (`vpp ui`)** for SSH or headless terminal sessions (and `[mcp]` when connecting AI agents via `vpp mcp`):
+
+```bash
+pipx install "vulnparse-pin[ui]"
+```
+
 Or using `uv` / source editable install:
 
 ```bash
+uv tool install vulnparse-pin
+# Optional SSH/headless terminal UI:
 uv tool install "vulnparse-pin[ui]"
 # Or from a local checkout:
-pip install -e ".[ui]"
+pip install -e .
 ```
 
 Verify the `vpp` CLI is ready:
@@ -43,7 +45,7 @@ See [Installation](Installation.md) for environment variables, virtual environme
 
 ## 2) Run the 2-Second Offline Demo (`vpp demo`)
 
-Experience the full v2.2.0 pipeline 100% offline using the bundled multi-scanner demo pack (Nessus XML + Trivy SARIF + Nuclei JSONL + Semgrep SARIF + Nmap XML + `assets.yaml` + `decisions.yaml` + miniature threat-intel snapshot):
+Experience the full v2.2.1 pipeline 100% offline using the bundled multi-scanner demo pack (Nessus XML + Trivy SARIF + Nuclei JSONL + Semgrep SARIF + Nmap XML + `assets.yaml` + `decisions.yaml` + miniature threat-intel snapshot):
 
 ```bash
 # Opens the Textual terminal UI (if [ui] is installed)
@@ -74,9 +76,24 @@ vpp demo --no-ui
 > vpp export --db .vpp.db --format dossier-html -o out/dossier.html
 > ```
 
-## 3) Run Your First Scan (`vpp scan`)
+## 3) Set Up a Workspace (`vpp init`) & Run Your First Scan (`vpp scan`)
 
-Point `vpp scan` at one or more scanner reports (Nessus `.nessus`/`.xml`/`.csv`, OpenVAS `.xml`, Qualys `.xml`/`.csv`, SARIF 2.1.0 `.sarif`/`.json`, Nuclei `.jsonl`, or OCSF Security/Compliance Findings `.json`/`.jsonl`/`.gz`) plus optional Nmap context, asset inventory (`assets.yaml` or a GitOps `assets.d/` directory), triage decisions (`decisions.yaml` or `decisions.d/`), and offline VEX statements (`--vex`):
+For recurring work in a folder or repository, bootstrap a local `vpp.toml` workspace config and starter `assets.d/` + `decisions.d/` overlays with `vpp init` so you do not have to repeat path flags on every command:
+
+```bash
+# Interactive 5-question setup wizard (or pass --non-interactive --persona sysadmin)
+vpp init
+```
+
+Once `vpp.toml` is in place, `vpp scan`, `vpp gui`, `vpp export`, and `vpp diff` automatically pick up your configured `.vpp.db`, `assets.d/`, `decisions.d/`, `profile`, `output_dir`, and `default_export_format` (inspect anytime with `vpp config show`, validate with `vpp init --check`, or bypass on any command with `--no-config`):
+
+```bash
+# Zero-flag Day-2 workflow inside an initialized workspace
+vpp scan scan.nessus trivy.sarif
+vpp gui
+```
+
+You can also pass scanner inputs (Nessus `.nessus`/`.xml`/`.csv`, OpenVAS `.xml`, Qualys `.xml`/`.csv`, SARIF 2.1.0 `.sarif`/`.json`, Nuclei `.jsonl`, or OCSF Security/Compliance Findings `.json`/`.jsonl`/`.gz`), Nmap context, inventory (`assets.yaml` or `assets.d/`), triage decisions (`decisions.yaml` or `decisions.d/`), offline VEX statements (`--vex`), and explicit outputs directly on the command line:
 
 ```bash
 vpp scan scan.nessus trivy.sarif \
@@ -101,21 +118,26 @@ This writes `.vpp.db` (owner-only `0o600` POSIX permissions) alongside `out/tria
 > [!TIP]
 > Running in an air-gapped or restricted network environment? Add `--offline` (after syncing local caches with `vpp intel sync`), or add `--portable` when `$HOME` / `XDG_DATA_HOME` is read-only. See [Workflow Examples](Workflow%20Examples.md) for copy-pasteable MSSP, air-gapped, and scheduled drift scripts.
 
-## 4) Triage Interactively (`vpp gui` or `vpp ui`)
+## 4) Choose Your Interface (`vpp gui`, `vpp ui`, or `vpp mcp`)
 
-Launch the built-in **browser GUI workbench** (`127.0.0.1:8787`, read-only by default — works with the core install, no `[ui]` extra required):
+VulnParse-Pin separates its interfaces cleanly so you only install what you need:
 
-```bash
-# Add --decisions decisions.yaml once you have a decisions file (read-only mode requires it to exist)
-vpp gui --db .vpp.db
-```
+- **`vpp gui` (default local workbench — core install, zero extra dependencies):** Opens the built-in browser workbench on `127.0.0.1:8787` in **read-only mode** by default. Inside an initialized `vpp.toml` workspace, you can skip the path flags:
 
-Or launch the **Textual terminal TUI** (`vpp ui`, requires `[ui]` extra) over your `.vpp.db` workspace:
+  ```bash
+  vpp gui
+  # Or point directly at an explicit database without vpp.toml:
+  vpp gui --db .vpp.db
+  ```
 
-```bash
-# Add --decisions decisions.yaml once you have a decisions file
-vpp ui --db .vpp.db
-```
+- **`vpp ui` (optional SSH / headless terminal UI — requires `vulnparse-pin[ui]`):** Use when working over SSH or inside a text-only terminal:
+
+  ```bash
+  # Add --decisions decisions.yaml once you have a decisions file
+  vpp ui --db .vpp.db
+  ```
+
+- **`vpp mcp` (AI agent integration):** Exposes a read-only-by-default Model Context Protocol server for IDE assistants and coding agents (see [Workflow Examples](Workflow%20Examples.md)).
 
 Key TUI shortcuts (`vpp ui`):
 
@@ -174,7 +196,7 @@ For the underlying pass DAG, database tables, and schema contracts, see [Archite
 
 - [BOD 26-04 Forensic Triage Tutorial](BOD%2026-04%20Forensic%20Triage%20Tutorial.md) — Step-by-step CISA BOD 26-04 3-day pre-patch forensic collection, IOC analysis, bundle verification, and waiver gating (`vpp triage plan|pack|verify`)
 - [Operator Tutorial](Operator%20Tutorial.md) — End-to-end engineering walkthrough (multi-scanner fusion, 5-tier `assets.yaml`, `vpp assets`, `Scoring@3.0` + `BOD 26-04`, `Remediation@1.0` / `vpp simulate`, `vpp gui` & `vpp ui`, drift gates, dossiers, and air-gapped/container ops)
-- [Usage](Usage.md) — Authoritative reference for all 14 subcommands, flags, and exit codes
+- [Usage](Usage.md) — Authoritative reference for all 16 subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `assets`, `simulate`, `triage`, `init`, `config`), flags, and exit codes
 - [Workflow Examples](Workflow%20Examples.md) — End-to-end MSSP, air-gapped, CI, `vpp assets`, `vpp simulate`, and scheduled drift workflows
 - [Deployment Options](Deployment%20Options.md) — `vpp gui`, Docker, Docker Compose, Kubernetes CronJob, and systemd units
 - [Output Interpretation](Output%20Interpretation.md) — Reading Dossiers, Roadmaps, Remediation Plans, Simulator HTML, `score_trace`, SSVC paths, and `RunManifest`
@@ -183,9 +205,9 @@ For the underlying pass DAG, database tables, and schema contracts, see [Archite
 
 ## 5-Minute Checklist
 
-- [ ] Install `vulnparse-pin` (includes `vpp gui`) or `vulnparse-pin[ui]` (adds Textual TUI) via `pipx` or `uv`
+- [ ] Install `vulnparse-pin` (includes the 16-subcommand CLI and `vpp gui`); add `[ui]` only for `vpp ui` over SSH/headless terminals
 - [ ] Run `vpp demo --gui` (or `vpp demo`) and explore `.vpp-demo.db` and `vpp_demo_output/remediation_simulator.html`
-- [ ] Run `vpp scan` on a real report to generate `.vpp.db`, a Decision Defense Dossier, and `runmanifest.json`
+- [ ] Run `vpp init` to create `vpp.toml` and starter `assets.d/` + `decisions.d/` overlays, then run `vpp scan` and `vpp gui`
 - [ ] Run `vpp simulate` or `vpp export --format remediation-md` to inspect minimum-patch remediation actions
 - [ ] Run `vpp verify` on your `runmanifest.json` and `vpp diff` between two runs
 

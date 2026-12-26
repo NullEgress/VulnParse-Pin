@@ -13,7 +13,15 @@ Operationalize **CISA BOD 26-04** (`--profile bod-26-04`) inside restricted or a
 
 ---
 
-## Minute 1 — Stage & Verify Signed Offline Threat Intelligence
+## Minute 1 — Bootstrap an Offline BOD 26-04 Workspace & Verify Threat Intelligence
+
+Initialize your enclave workspace first so `vpp.toml` pins `profile = "bod-26-04"` and `offline = true` (along with `assets.d/`, `decisions.d/`, `output_dir = "reports"`, and `default_export_format = "dossier-html"`):
+
+```bash
+vpp init --non-interactive --persona fceb --offline
+```
+
+*(Confirm effective defaults anytime with `vpp config show` and validate paths read-only with `vpp init --check`.)*
 
 On an internet-connected staging workstation, hydrate signed local caches for CISA KEV, FIRST EPSS v5, NVD, and Exploit-DB:
 
@@ -26,6 +34,8 @@ Transfer the signed cache directory to your air-gapped enclave over your approve
 ```bash
 vpp intel status --offline
 ```
+
+The status table displays **`Age`** (`<1h`, `<N>h`, `<N>d`, or `n/a`), **`Freshness`** (`fresh`, `stale`, `missing`, `unhealthy`, or `unknown`), **`Integrity`**, **`Rows`**, and a **`Next Steps:`** section listing air-gap remediation hints for any feed needing attention (connected staging commands such as `vpp intel sync --feed <feed>` or local snapshot import flags including `--nvd`, `--kev-feed`, `--epss-feed`, `--exploit-db`, `--ghsa`, `--osv`, `--vulncheck-kev`, and `--euvd`).
 
 **Statutory boundary guarantee:** Even if you load optional extended feeds (`--vulncheck-kev` or `--euvd`) for analyst context, CISA KEV alone governs BOD 26-04 statutory SLA classification.
 

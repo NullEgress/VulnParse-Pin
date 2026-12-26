@@ -6,10 +6,10 @@ This policy defines how VulnParse-Pin (`vpp`) introduces, warns on, deprecates, 
 
 Applies to:
 
-1. CLI subcommands (14 total in `v2.2.0`), flags, and exit code semantics
+1. CLI subcommands (16 total in `v2.2.1`), flags, and exit code semantics
 2. Parser selection behavior and parser lifecycle states (`PARSER_SPECS`)
 3. Pass output contracts under `derived` (`ACI@2.0`, `ACI@3.0`, `Scoring@3.0`, `Triage@2.0`, `Remediation@1.0`, `TopN@2.0`, `Summary@2.0`), `RemediationHandoff@1.0`, `TriagePlaybook@1.0`, `TriagePlan@1.0`, `TriageEvidenceManifest@1.0`, and `MLPolicyV2` governance
-4. DuckDB workspace schema (`.vpp.db`, 17 tables in `v2.2.0`), JSON/CSV/Dossier/Roadmap/Remediation/Simulator/Handoff/Triage artifacts, and `RunManifest` v2 contracts
+4. DuckDB workspace schema (`.vpp.db`, 17 tables in `v2.2.1`), JSON/CSV/Dossier/Roadmap/Remediation/Simulator/Handoff/Triage artifacts, and `RunManifest` v2 contracts
 5. Runtime security and filesystem defaults (`PermFileHandler`, GitOps `assets.d/` & `decisions.d/` overlays, VEX `VEX_CONFLICT_OVERRIDE` governance, cache/model integrity, HTTP loopback & `--allow-write`/`--mcp-scopes` controls, CSV sanitization)
 
 ## Versioning & Licensing Model
@@ -46,7 +46,7 @@ Deprecated compatibility paths must:
 2. State the exact replacement command, flag, or schema version.
 3. Surface at normal operator log levels (or `stderr` for CLI compatibility shims).
 
-## Current Lifecycle Matrix (`v2.2.0`)
+## Current Lifecycle Matrix (`v2.2.1`)
 
 ### Parser Lifecycle (`PARSER_SPECS`)
 
@@ -64,9 +64,9 @@ Deprecated compatibility paths must:
 | `openvas-json` | `.json` | `experimental` / `deprecated` | Retained across `v2.x`; earliest removal target `v3.0.0` |
 | `nessus-json` | `.json`, `.nessus` | `experimental` / `deprecated` | Retained across `v2.x`; earliest removal target `v3.0.0` |
 
-### Legacy CLI Compatibility Shim (`v2.2.0`)
+### Legacy CLI Compatibility Shim (`v2.2.1`)
 
-In `v2.2.0`, top-level legacy v1 invocations continue to be rewritten by `_preprocess_legacy_argv()` with a one-line `[DEPRECATED]` notice on `stderr`:
+In `v2.2.1`, top-level legacy v1 invocations continue to be rewritten by `_preprocess_legacy_argv()` with a one-line `[DEPRECATED]` notice on `stderr`:
 
 - `vpp -f <file>` / `vpp --file <file>` → `vpp scan ...`
 - `vpp --demo` → `vpp demo --no-ui ...` (legacy OpenVAS + Nmap demo compatibility mode)
@@ -108,4 +108,4 @@ In `v2.2.0`, top-level legacy v1 invocations continue to be rewritten by `_prepr
 - [Deployment Options](Deployment%20Options.md)
 - [ADR Workflow](ADR%20Workflow.md)
 - [Architecture Review Checklist](Architecture%20Review%20Checklist.md)
-- [Roadmap](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/ROADMAP.md)
+- [Roadmap](https://github.com/NullEgress/VulnParse-Pin/blob/main/ROADMAP.md)

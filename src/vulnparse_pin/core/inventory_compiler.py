@@ -38,6 +38,7 @@ from vulnparse_pin.core.assets_context import (
     locked_yaml_file,
     read_regular_yaml_bytes_safe,
 )
+from vulnparse_pin.core.diagnostics import diag_xml_forbidden_construct
 from vulnparse_pin.core.id import (
     extract_cloud_resource_identity,
     normalize_hostname_value,
@@ -46,6 +47,7 @@ from vulnparse_pin.core.id import (
     normalize_target_uri,
 )
 from vulnparse_pin.parsers._xml_security import (
+    XmlSecurityError,
     _detect_xml_encoding,
     _strip_bom_and_ws_for_prolog,
     inspect_xml_prolog,
@@ -998,9 +1000,21 @@ def _reject_any_doctype_in_xml_prolog(raw_bytes: bytes) -> None:
     prolog_slice = prolog_utf8[:root_pos] if root_reached else prolog_utf8
     prolog_no_comments = _XML_COMMENT_RE.sub(b" ", prolog_slice)
     if _XML_DOCTYPE_OR_ENTITY_RE.search(prolog_no_comments):
-        raise ValueError("Forbidden XML <!DOCTYPE>/<!ENTITY> declaration in Qualys XML.")
+        reason = "Forbidden XML <!DOCTYPE>/<!ENTITY> declaration in Qualys XML."
+        diag = diag_xml_forbidden_construct(reason)
+        raise XmlSecurityError(
+            diag.format_compact(),
+            diagnostic_kind="xml_forbidden_construct",
+            reason=diag.summary,
+        )
     if not root_reached and len(raw_bytes) > 1024 * 1024:
-        raise ValueError("XML prolog exceeds maximum safe size before root element.")
+        reason = "XML prolog exceeds maximum safe size before root element."
+        diag = diag_xml_forbidden_construct(reason)
+        raise XmlSecurityError(
+            diag.format_compact(),
+            diagnostic_kind="xml_forbidden_construct",
+            reason=diag.summary,
+        )
 
 
 def _looks_like_gcp_compute_record(item: Dict[str, Any]) -> bool:

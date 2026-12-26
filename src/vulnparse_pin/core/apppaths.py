@@ -13,7 +13,8 @@ from vulnparse_pin import __version__
 from vulnparse_pin.core.config_source import ConfigSource
 from vulnparse_pin.core.config_validator import ConfigValidator
 from vulnparse_pin.core.config_projector import ConfigProjector
-from vulnparse_pin.io.pfhandler import _UMASK_LOCK, _is_trusted_darwin_root_symlink
+from vulnparse_pin.io.pfhandler import _is_trusted_darwin_root_symlink
+from vulnparse_pin.storage.db import mkdir_parents_pinned, open_dir_pinned_nofollow
 
 if TYPE_CHECKING:
     from vulnparse_pin.core.classes.dataclass import RunContext
@@ -62,7 +63,13 @@ class AppPaths:
     exploitdb_dir: Path
 
     @classmethod
-    def resolve(cls, *, portable: bool | None = None, version: str | None = None) -> "AppPaths":
+    def resolve(
+        cls,
+        *,
+        portable: bool | None = None,
+        version: str | None = None,
+        cache_dir_override: Path | str | None = None,
+    ) -> "AppPaths":
         if version is None:
             version = __version__
 
@@ -78,11 +85,6 @@ class AppPaths:
             cache_dir = data_root / "cache"
             log_dir = data_root / "logs"
             output_dir = version_root / "outputs"
-            nvd_dir = cache_dir / "nvd"
-            nvd_feeds_dir = nvd_dir / "feeds"
-            kev_dir = cache_dir / "kev"
-            epss_dir = cache_dir / "epss"
-            exploitdb_dir = cache_dir / "exploit_db"
         else:
             data_dir = Path(user_data_dir(APP_NAME, APP_AUTHOR))
             version_root = data_dir / "versions" / version
@@ -91,11 +93,78 @@ class AppPaths:
             log_dir = data_dir / "logs"
             output_dir = version_root / "outputs"
             base = data_dir
-            nvd_dir = cache_dir / "nvd"
-            nvd_feeds_dir = nvd_dir / "feeds"
-            kev_dir = cache_dir / "kev"
-            epss_dir = cache_dir / "epss"
-            exploitdb_dir = cache_dir / "exploit_db"
+
+        if cache_dir_override is not None:
+            override_path = (
+                cache_dir_override
+                if isinstance(cache_dir_override, Path)
+                else Path(str(cache_dir_override))
+            )
+            safe_cache = _assert_no_symlink_components(
+                override_path,
+                label="Intel Cache Directory",
+            )
+            if safe_cache == safe_cache.parent:
+                raise ValueError(
+                    f"Refusing filesystem root as Intel Cache Directory: {safe_cache}"
+                )
+            try:
+                st_cache = os.lstat(safe_cache)
+            except FileNotFoundError:
+                st_cache = None
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+                    raise ValueError(
+                        f"Refusing symlink loop in Intel Cache Directory: {safe_cache}"
+                    ) from exc
+                raise ValueError(
+                    f"Could not inspect Intel Cache Directory: {safe_cache} ({exc})"
+                ) from exc
+            if st_cache is not None:
+                if stat.S_ISLNK(st_cache.st_mode):
+                    raise ValueError(f"Refusing symlink in Intel Cache Directory: {safe_cache}")
+                if not stat.S_ISDIR(st_cache.st_mode):
+                    raise ValueError(
+                        f"Expected directory for Intel Cache Directory, found non-directory: {safe_cache}"
+                    )
+                if os.name == "posix" and bool(st_cache.st_mode & stat.S_IWOTH):
+                    raise ValueError(
+                        f"Refusing world-writable Intel Cache Directory: {safe_cache}"
+                    )
+            elif os.name == "posix":
+                probe = safe_cache.parent
+                while True:
+                    try:
+                        st_anc = os.lstat(probe)
+                    except FileNotFoundError:
+                        if probe == probe.parent:
+                            break
+                        probe = probe.parent
+                        continue
+                    except OSError as exc:
+                        raise ValueError(
+                            f"Could not inspect parent of Intel Cache Directory: {probe} ({exc})"
+                        ) from exc
+                    if stat.S_ISLNK(st_anc.st_mode):
+                        raise ValueError(
+                            f"Refusing symlink parent for Intel Cache Directory: {probe}"
+                        )
+                    if not stat.S_ISDIR(st_anc.st_mode):
+                        raise ValueError(
+                            f"Expected directory parent for Intel Cache Directory, found non-directory: {probe}"
+                        )
+                    if bool(st_anc.st_mode & stat.S_IWOTH) and not bool(st_anc.st_mode & stat.S_ISVTX):
+                        raise ValueError(
+                            f"Refusing world-writable non-sticky parent for Intel Cache Directory: {probe}"
+                        )
+                    break
+            cache_dir = safe_cache
+
+        nvd_dir = cache_dir / "nvd"
+        nvd_feeds_dir = nvd_dir / "feeds"
+        kev_dir = cache_dir / "kev"
+        epss_dir = cache_dir / "epss"
+        exploitdb_dir = cache_dir / "exploit_db"
 
         return cls(
             portable = portable,
@@ -144,15 +213,12 @@ class AppPaths:
                 if not stat.S_ISDIR(st_existing.st_mode):
                     raise ValueError(f"Expected directory for Application directory, found non-directory: {safe_path}")
 
-            if os.name == "posix":
-                with _UMASK_LOCK:
-                    old_umask = os.umask(0o777 & ~mode)
-                    try:
-                        safe_path.mkdir(mode=mode, parents=True, exist_ok=True)
-                    finally:
-                        os.umask(old_umask)
-            else:
-                safe_path.mkdir(parents=True, exist_ok=True)
+            mkdir_parents_pinned(
+                safe_path,
+                mode=mode,
+                label="Application directory",
+                error_cls=ValueError,
+            )
             _harden_dir(safe_path, mode)
 
     def config_path_yaml(self) -> Path:
@@ -211,15 +277,30 @@ def _assert_no_symlink_components(path: Path, *, label: str = "Application direc
         if part in ("", "."):
             continue
         if part == "..":
+            try:
+                st_prev = os.lstat(cur)
+            except FileNotFoundError:
+                st_prev = None
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+                    raise ValueError(f"Refusing symlink loop in {label}: {cur}") from exc
+                raise ValueError(f"Could not inspect {label} for symlinks: {cur} ({exc})") from exc
+            if st_prev is not None:
+                if stat.S_ISLNK(st_prev.st_mode):
+                    raise ValueError(f"Refusing symlink in {label}: {cur}")
+                if not stat.S_ISDIR(st_prev.st_mode):
+                    raise ValueError(f"Refusing non-directory before '..' in {label}: {cur}")
             cur = cur.parent
             continue
         cur = cur / part
         try:
             st = os.lstat(cur)
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             continue
+        except NotADirectoryError as exc:
+            raise ValueError(f"Refusing non-directory intermediate component in {label}: {cur}") from exc
         except OSError as exc:
-            if exc.errno == errno.ELOOP:
+            if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
                 raise ValueError(f"Refusing symlink loop in {label}: {cur}") from exc
             raise ValueError(f"Could not inspect {label} for symlinks: {cur} ({exc})") from exc
         if stat.S_ISLNK(st.st_mode):
@@ -233,21 +314,28 @@ def _assert_no_symlink_components(path: Path, *, label: str = "Application direc
 
 def _harden_dir(path: Path, mode: int) -> None:
     """
-    Fail-closed POSIX permission hardening via O_DIRECTORY | O_NOFOLLOW + os.fchmod.
+    Fail-closed POSIX permission hardening via pinned O_DIRECTORY | O_NOFOLLOW traversal + os.fchmod.
     Still validates symlink components on all platforms; chmod is a no-op on Windows.
     """
     safe_path = _assert_no_symlink_components(path, label="Application directory")
     if os.name == "nt":
         return
 
-    open_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(str(safe_path), open_flags)
+        fd = open_dir_pinned_nofollow(
+            safe_path,
+            label="Application directory",
+            error_cls=ValueError,
+        )
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise ValueError(f"Refusing symlink or non-directory in Application directory: {safe_path}") from exc
-        if exc.errno in (errno.EACCES, errno.EPERM):
-            raise PermissionError("Invalid permissions. Unable to set permission mode on path.") from exc
+        if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise PermissionError(
+                exc.errno,
+                "Invalid permissions. Unable to set permission mode on path.",
+                str(safe_path),
+            ) from exc
         raise
 
     try:
@@ -258,7 +346,13 @@ def _harden_dir(path: Path, mode: int) -> None:
         if current != mode:
             try:
                 os.fchmod(fd, mode)
-            except PermissionError as e:
-                raise PermissionError("Invalid permissions. Unable to set permission mode on path.") from e
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+                    raise PermissionError(
+                        exc.errno,
+                        "Invalid permissions. Unable to set permission mode on path.",
+                        str(safe_path),
+                    ) from exc
+                raise
     finally:
         os.close(fd)

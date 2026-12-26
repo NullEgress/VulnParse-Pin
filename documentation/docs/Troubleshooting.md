@@ -1,17 +1,40 @@
 # Troubleshooting
 
-This guide helps diagnose and resolve common runtime, permission, cache, CLI, GitOps overlay, VEX, HTTP workbench, MCP, and TUI issues in VulnParse-Pin **v2.2.0**.
+This guide helps diagnose and resolve common runtime, permission, cache, CLI, GitOps overlay, VEX, HTTP workbench, MCP, and TUI issues in VulnParse-Pin **v2.2.1**.
 
 ## Fast Triage Flow
 
 1. Run with `--log-level INFO` or `DEBUG` to inspect phase execution.
-2. Confirm your `.vpp.db` and cache paths contain no symlinks or world-writable permissions.
-3. Run `vpp intel status` to verify local feed/SQLite cache freshness and HMAC/SHA-256 health.
-4. Confirm input format, file size (`--allow-large`), and `vpp verify` output paths.
+2. Check your workspace defaults with `vpp init --check` and `vpp config show`.
+3. Confirm your `.vpp.db` and cache paths contain no symlinks or world-writable permissions.
+4. Run `vpp intel status` to verify local feed/SQLite cache age, freshness, integrity, and recommended next steps.
+5. Confirm input format, file size (`--allow-large`), and `vpp verify` output paths.
 
 ---
 
-## v2.2.0 Common Issues & Fixes
+## Actionable Fail-Closed Diagnostics (`VPP_*`) Quick Reference
+
+When VulnParse-Pin stops a command to protect your data or accuracy, it prints a sanitized diagnostic with three parts: the error code, **Why blocked**, and an exact **Fix** command.
+
+| Error Code | Plain-English Cause | Exact Recovery |
+| --- | --- | --- |
+| `VPP_ENCODING_BOMLESS_UTF16` | Windows/PowerShell exported UTF-16LE/BE XML without a Byte Order Mark (BOM). | Convert to UTF-8: `iconv -f UTF-16LE -t UTF-8 <file> -o <file>.utf8.xml` (Linux/macOS) or `Get-Content -Raw <file> \| Set-Content -Encoding utf8 <file>.utf8.xml` (PowerShell). |
+| `VPP_XML_FORBIDDEN_CONSTRUCT` | XML contains `<!ENTITY>`, internal DTD subsets, `SYSTEM`/`PUBLIC` external DTDs, oversized prolog, or disallowed encoding. | Re-export clean XML/SARIF without DTD/ENTITY declarations (or strip the `<!DOCTYPE>`/`<!ENTITY>` header) and re-run `vpp scan`. |
+| `VPP_OVERLAY_DUPLICATE_ID` | Two YAML files in `assets.d/` or `decisions.d/` define conflicting entries with the same ID. | Keep one authoritative definition for that ID (or rename one ID) in the named fragment files and retry. |
+| `VPP_OVERLAY_SYMLINK_REJECTED` | A symlink appeared inside `assets.d/`, `decisions.d/`, or a referenced config/DB path. | Replace the symlink with a regular file copy (`cp --dereference <path> <path>.tmp && rm <path> && mv <path>.tmp <path>`). |
+| `VPP_OCC_CONFLICT` | File changed on disk after your digest/ETag was read (HTTP `409 Conflict` or `--expected-sha256` mismatch). | In `vpp gui`, click **Reload Latest State** (edits preserved) and resubmit; in CLI, review changes and re-run `vpp defer` with the updated `--expected-sha256` (or `--expected-sha256 absent` if the file does not exist yet). |
+| `VPP_HANDOFF_ASSET_MISSING` | One or more target assets from a handoff disappeared from the follow-up scan (`UNVERIFIED_ASSET_MISSING`). | Disappearing hosts are not proven patched. Confirm reachability and scanner scope, re-scan missing hosts, and check `vpp assets audit --db .vpp.db`. |
+| `VPP_VEX_CONFLICT_OVERRIDE` | Vendor VEX `not_affected` claim conflicts with active CISA KEV, BOD 26-04 `P1`, or active DAST/exploit evidence. | Finding stays active and a ledger event is recorded. Inspect it in `vpp gui` (Finding Inspector) or `vpp verify <runmanifest.json>`, or record a signed `vpp defer`. |
+| `VPP_OFFLINE_INTEL_CACHE_MISSING` | Strict `--offline` mode cannot find the required local threat-intel cache. | Run `vpp intel sync --feed <feed>` on a connected host and transfer the cache, or pass the matching local import flag (for example `--kev-feed`, `--epss-feed`, `--nvd`, `--exploit-db`, `--ghsa`, `--osv`, `--vulncheck-kev`, or `--euvd`). |
+| `VPP_OFFLINE_INTEL_CACHE_STALE` | Local threat-intel cache exists in `--offline` mode but is older than the freshness threshold. | Refresh on a connected host (`vpp intel sync --feed <feed>`) and transfer it, or pass a newer local snapshot flag (check `vpp intel status`). |
+| `VPP_CONFIG_PRIVILEGED_KEY` | `vpp.toml` contains a privileged or safety-relaxing key (such as `allow_write`, `mcp_scopes`, `host`, or `auth_token_env`). | Remove that key from `vpp.toml` and pass it explicitly via CLI or environment variables (or bypass with `--no-config`). |
+| `VPP_CONFIG_UNKNOWN_KEY` / `VPP_CONFIG_*` | `vpp.toml` has an unknown key, invalid type/value, path escape, symlink, hardlink, world-writable mode, collision, or exceeds `1 MiB` / depth `64`. | Follow the printed fix, check allowed keys in [Configs](Configs.md), and run `vpp init --check` (or temporarily pass `--no-config`). |
+| `VPP_INIT_*` | `vpp init` hit an invalid persona/input/path, existing file without `--force`, type/path collision, or validation error. | Re-run with valid relative non-overlapping paths (or pass `--force` only when overwriting existing starter files intentionally). |
+| `VPP_NON_TTY_INTERACTIVE_BLOCKED` | `vpp defer` or `vpp init` lacked required flags on a non-TTY/CI stdin (or with `--non-interactive`). | Immediate exit code `2` prevents CI hangs. Pass all required flags explicitly (for example `vpp init --non-interactive --persona sysadmin` or full `vpp defer --asset ... --id ... --status ... --rationale ... --owner ...`). |
+
+---
+
+## v2.2.1 Common Issues & Fixes
 
 ### 1. DuckDB `.vpp.db` Symlink or Permission (`0o600` / `0o700`) Errors
 
@@ -125,18 +148,19 @@ vpp intel status --json
 ### 8. `vpp ui` Fails: Missing Textual `[ui]` Dependencies
 
 **Symptoms:**
-- `Textual UI dependencies are not installed. Install with: pip install "vulnparse-pin[ui]"` (exit code `1`)
+- `'VppApp' requires optional Textual TUI dependencies (missing: textual). Use 'vpp gui' for the built-in zero-dependency local browser workbench, or install the terminal UI for SSH/headless sessions with: pip install 'vulnparse-pin[ui]'` (exit code `1`)
 
 **Fix:**
-- Core `vulnparse-pin` intentionally excludes Textual to keep headless CI installs lightweight. Install the `[ui]` extra:
+- For local desktop work, use **`vpp gui`** right away—it is built into the core install with zero extra packages.
+- For interactive terminal triage over SSH or headless sessions, install the optional `[ui]` extra:
 
   ```bash
   pipx install --force "vulnparse-pin[ui]"
   # or inside your virtualenv:
-  pip install "vulnparse-pin[ui]"
+  pip install 'vulnparse-pin[ui]'
   ```
 
-- For non-interactive `vpp demo` runs without `[ui]`, pass `vpp demo --no-ui`.
+- For non-interactive `vpp demo` runs without `[ui]`, pass `vpp demo --no-ui` (or `vpp demo --gui` for the built-in browser workbench).
 
 ### 9. `dossier.html` Displays `Pending post-export RunManifest seal (see runmanifest.json)`
 
@@ -186,7 +210,7 @@ vpp intel status --json
   - `Sec-Fetch-Site` header is `cross-site` (or is not `same-origin` / `none` on mutating requests).
   - Missing or mismatched `X-VPP-CSRF` header on mutating `vpp gui` `POST` endpoints.
   - Write-gated operation (`gui_propose_deferral`, `gui_promote_shadow_asset`, or `gui_create_handoff`) invoked without `--allow-write` on `vpp gui`.
-- **`409 Conflict` (Optimistic Concurrency Control):** Another user, tab, or CI run modified `assets.yaml`/`assets.d/` or `decisions.yaml`/`decisions.d/` after you loaded it, so your `If-Match` header or `expected_*_sha256` digest no longer matches the file(s) on disk. Inspect the `ETag` / `current_sha256` field returned in the `409` response, reload the latest state in the GUI (or re-read the file SHA-256 before passing `vpp defer --expected-sha256`), and retry cleanly.
+- **`409 Conflict` (Optimistic Concurrency Control — `VPP_OCC_CONFLICT`):** Another user, tab, or CI run modified `assets.yaml`/`assets.d/` or `decisions.yaml`/`decisions.d/` after you loaded it, so your `If-Match` header or `expected_*_sha256` digest no longer matches the file(s) on disk. In `vpp gui`, a non-destructive conflict banner preserves your pending edits and offers a **`Reload Latest State`** button to refresh the ETag before resubmitting. On the CLI, inspect the `current_sha256` digest and re-run `vpp defer --expected-sha256 <digest>` (or `--expected-sha256 absent` when creating a new file).
 - **`--mcp-scopes` denied errors:** Passing `--mcp-scopes` restricts which MCP tools are exposed (`read,export,handoff,defer,scan,triage`). Any write scope (`export`, `handoff`, `defer`, `scan`, `triage`) fails closed at startup if `--allow-write` is omitted, and invoking a tool outside the active scope set (for example calling `vpp_create_handoff` or `vpp_create_triage_plan` when only `--mcp-scopes read,defer` is active) returns tool-disabled (`-32601`). Add the required scope alongside `--allow-write` only when needed.
 - **`415 Unsupported Media Type`:** `POST /api/rpc`, `/api/handoff/create`, `/api/assets/promote` (`vpp gui`), or `POST /mcp` (`vpp mcp`) received a `Content-Type` other than `application/json`.
 - **`501 Not Implemented`:** Request included `Transfer-Encoding` (chunked/encoded request bodies are intentionally rejected; send a fixed `Content-Length` instead).
@@ -253,6 +277,8 @@ vpp intel status --json
 
 ```bash
 vpp --version
+vpp init --check
+vpp config show
 vpp scan --debug-path-policy
 vpp intel status
 vpp demo --no-ui

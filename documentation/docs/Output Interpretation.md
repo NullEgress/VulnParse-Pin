@@ -1,8 +1,11 @@
 # Output Interpretation
 
-This guide explains how to generate, read, and interpret all VulnParse-Pin **v2.2.0** (`Apache-2.0`) output artifacts across the 14-subcommand CLI (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`).
+This guide explains how to generate, read, and interpret all VulnParse-Pin **v2.2.1** (`Apache-2.0`) output artifacts across the 16-subcommand CLI (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`, `init`, `config`).
 
-## v2.2.0 Output Artifact Types
+> [!TIP]
+> **Workspace Export Defaults (`vpp.toml`):** When a workspace `vpp.toml` (created by `vpp init`) sets `default_export_format` and `output_dir`, `vpp export` uses `default_export_format` whenever `--format` is omitted and writes canonical filenames under `<output_dir>` whenever `-o` / `--output` is omitted (for example `dossier_<run_id>.html`, `roadmap_<run_id>.html`, `remediation_<run_id>.md`, `simulator_<run_id>.html`, `handoff_<run_id>.json`, `vpp_handoff_<run_id>`, `vpp_<run_id>.csv`, or `vpp_<run_id>.json`). Pass `-o -` to force stdout for text, HTML, and JSON-text formats (`dossier-md`, `dossier-html`, `roadmap-md`, `roadmap-html`, `remediation-json`, `remediation-md`, `simulator-html`, `handoff-json`). Directory/table formats (`agent-pr-bundle`, `csv`, `json`) reject `-o -` with exit code `2`.
+
+## v2.2.1 Output Artifact Types
 
 | Artifact | CLI Flag / Command | Purpose |
 | --- | --- | --- |
@@ -224,7 +227,20 @@ For browser-based exploration with zero optional dependencies (core install), la
 vpp gui --db workspace.vpp.db --assets assets.yaml --decisions decisions.yaml
 ```
 
-For terminal-based exploration of `.vpp.db` at scale (paged SQL queries in `< 1.0s` even at 500k–700k findings; requires `[ui]` extra), run:
+Key usability and safety indicators inside `vpp gui`:
+
+- **Workspace & Mode Header:** A compact bar at the top of the workbench immediately shows whether you are in **`Read-Only Mode`** (`Actions copy GitOps YAML (no local writes)`) or **`Writable Mode (--allow-write)`** (`Local writes enabled (OCC ETag locked)`), alongside basename-only **`DB:`** and **`Config:`** pills so you always know which workspace and `vpp.toml` are active without exposing full local paths.
+- **7 Inline Plain-English Glossary Tooltips:** Hover or inspect badges directly in the UI for instant plain-English explanations:
+  - **`Track A`** — CVE Threat: known vulnerability tracked by CVE ID
+  - **`Track B`** — Exposure / Weakness: misconfiguration or non-CVE scanner rule
+  - **`Pre-KEV`** — Early Exploit Velocity Warning: elevated likelihood of imminent active exploitation
+  - **`Shadow ML`** — Audit-Only Explanation: ML signal logged for transparency with zero score/SLA impact
+  - **`OCC ETag`** — Concurrent-Edit Safety Lock: prevents overwriting external edits to YAML files
+  - **`UNVERIFIED_ASSET_MISSING`** — Asset disappeared from follow-up scan — not proven patched; verify scan coverage
+  - **`VEX_CONFLICT_OVERRIDE`** — Vendor `not_affected` VEX claim overridden by active exploit/KEV evidence
+- **Non-Destructive HTTP `409 Conflict` Banner:** If another terminal, Git pull, or session modifies `assets` or `decisions` while you have pending edits, `vpp gui` blocks the stale write with an **`OCC ETag`** alert banner showing expected vs. current digests, preserves your pending edits in the browser, and provides a **`Reload Latest State`** button so you can refresh and retry safely.
+
+For SSH or headless terminal exploration of `.vpp.db` at scale (paged SQL queries in `< 1.0s` even at 500k–700k findings; requires optional `vulnparse-pin[ui]`), run:
 
 ```bash
 vpp ui --db workspace.vpp.db --decisions decisions.yaml --output-dir out/

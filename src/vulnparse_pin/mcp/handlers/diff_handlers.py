@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from vulnparse_pin.core.classes.dataclass import FeedSpec, RunContext, Services
 from vulnparse_pin.core.classes.execution_manifest import LedgerService
-from vulnparse_pin.core.diff_engine import DiffEngine
+from vulnparse_pin.core.diff_engine import DiffEngine, _sanitize_diff_db_hint
 from vulnparse_pin.io.pfhandler import PermFileHandler
 from vulnparse_pin.mcp.handlers import _tools_attr
 from vulnparse_pin.mcp.handlers.common import (
@@ -30,6 +30,7 @@ from vulnparse_pin.mcp.handlers.diff_re_enrich import (
     load_offline_re_enrich_sources,
     reconcile_post_enrichment_snapshots,
 )
+from vulnparse_pin.mcp.handlers.path_redaction import sanitize_mcp_diff_payload
 from vulnparse_pin.storage.db import (
     VppDatabase,
     _validate_duckdb_paths,
@@ -41,6 +42,32 @@ from vulnparse_pin.utils.prompt_sanitization import frame_untrusted_payload
 
 class McpDiffHandlersMixin:
     """Mixin implementing ``vpp_diff_and_drift`` and handoff reference validation."""
+
+    def _mcp_diff_db_hint(self) -> str:
+        """Compute a safe DB hint (workspace-relative if strictly inside workspace_root, else basename)."""
+        raw_db = getattr(self.config, "db_path", None)
+        if raw_db is None:
+            return ".vpp.db"
+        raw_str = str(raw_db).strip()
+        if not raw_str or raw_str == ":memory:":
+            return ".vpp.db"
+        db_path_obj = Path(raw_str).expanduser()
+        fallback_name = db_path_obj.name.strip()
+        if not fallback_name or fallback_name in (".", "..") or fallback_name == ":memory:":
+            fallback_name = ".vpp.db"
+        ws_root = getattr(self.config, "workspace_root", None)
+        if ws_root is not None:
+            try:
+                ws_resolved = Path(ws_root).expanduser().resolve()
+                db_resolved = db_path_obj.resolve()
+                if db_resolved != ws_resolved:
+                    rel = db_resolved.relative_to(ws_resolved)
+                    rel_str = rel.as_posix()
+                    if rel_str and rel_str not in (".", "..") and not rel_str.startswith("../"):
+                        return _sanitize_diff_db_hint(rel_str)
+            except (OSError, ValueError):
+                pass
+        return _sanitize_diff_db_hint(fallback_name)
 
     def _validate_verify_handoffs_arg(self, raw_refs: Any) -> Optional[List[str]]:
         if raw_refs is None:
@@ -86,6 +113,7 @@ class McpDiffHandlersMixin:
 
         eff_reg, decisions_sha = self._load_effective_decisions_registry_with_sha256()
         diff_engine_cls = _tools_attr("DiffEngine", DiffEngine)
+        mcp_db_hint = self._mcp_diff_db_hint()
 
         if re_enrich:
             from vulnparse_pin.app.enrichment import populate_enrichment_snapshots
@@ -322,6 +350,7 @@ class McpDiffHandlersMixin:
                         handoff_hmac_key=resolved_signing_val,
                         auto_verify_recorded_handoffs=auto_verify_recorded,
                         pfh=self.pfh,
+                        db_path_hint=mcp_db_hint,
                     )
         else:
             with self._open_db_ro() as db:
@@ -333,11 +362,12 @@ class McpDiffHandlersMixin:
                     handoff_hmac_key=resolved_signing_val,
                     auto_verify_recorded_handoffs=auto_verify_recorded,
                     pfh=self.pfh,
+                    db_path_hint=mcp_db_hint,
                 )
 
         eval_compat_fn = _tools_attr("_evaluate_fail_gate_compat", _evaluate_fail_gate_compat)
         gate_rc = eval_compat_fn(report, fail_on)
-        payload = report.to_dict()
+        payload = sanitize_mcp_diff_payload(report.to_dict())
         payload["fail_on"] = fail_on or "none"
         payload["gate_exit_code"] = gate_rc
         payload["gate_triggered"] = gate_rc != 0

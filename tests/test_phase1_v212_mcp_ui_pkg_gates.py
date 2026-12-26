@@ -880,7 +880,7 @@ def test_drift_gate_enforces_packaging_pip_only_binary_and_workflow_permissions(
     hb = _load_module("hb_f032", "packaging/build_homebrew_bottle.py")
     rendered = hb.render_formula(
         version=__version__,
-        sdist_url=f"https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v{__version__}/vulnparse_pin-{__version__}.tar.gz",
+        sdist_url=f"https://github.com/NullEgress/VulnParse-Pin/releases/download/v{__version__}/vulnparse_pin-{__version__}.tar.gz",
         sdist_sha256="a" * 64,
         bottle_sha256s={
             "arm64_sequoia": "b" * 64,
@@ -1007,8 +1007,8 @@ def test_check_changelog_parity_strict_rc_vs_stable_mismatch() -> None:
         "## [Unreleased]\n\n"
         "## [2.1.2-rc1] - 2026-12-08\n\n"
         "- Pre-release candidate\n\n"
-        "[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.2-rc1...HEAD\n"
-        "[2.1.2-rc1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.1...v2.1.2-rc1\n"
+        "[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.2-rc1...HEAD\n"
+        "[2.1.2-rc1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.1...v2.1.2-rc1\n"
     )
     assert drift.check_changelog_parity(valid_rc, "2.1.2-rc1") == []
 
@@ -1017,8 +1017,8 @@ def test_check_changelog_parity_strict_rc_vs_stable_mismatch() -> None:
         "## [Unreleased]\n\n"
         "## [2.1.2] - 2026-12-09\n\n"
         "- Stable release\n\n"
-        "[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.2...HEAD\n"
-        "[2.1.2]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.1...v2.1.2\n"
+        "[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.2...HEAD\n"
+        "[2.1.2]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.1...v2.1.2\n"
     )
     assert drift.check_changelog_parity(valid_stable, "2.1.2") == []
 
@@ -1032,8 +1032,8 @@ def test_check_changelog_parity_strict_rc_vs_stable_mismatch() -> None:
         "# Changelog\n\n"
         "## [Unreleased]\n\n"
         "## [2.1.2-rc1] - 2026-12-08\n\n"
-        "[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.2...HEAD\n"
-        "[2.1.2-rc1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.1...v2.1.2-rc1\n"
+        "[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.2...HEAD\n"
+        "[2.1.2-rc1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.1...v2.1.2-rc1\n"
     )
     assert drift.check_changelog_parity(rc_with_stable_compare, "2.1.2-rc1")
 
@@ -1043,8 +1043,8 @@ def test_check_changelog_parity_strict_rc_vs_stable_mismatch() -> None:
         "## [Unreleased]\n\n"
         "## [2.1.2] - 2026-12-09\n\n"
         "## [2.1.2-rc1] - 2026-12-08\n\n"
-        "[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.2-rc1...HEAD\n"
-        "[2.1.2-rc1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.1...v2.1.2-rc1\n"
+        "[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.2-rc1...HEAD\n"
+        "[2.1.2-rc1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.1...v2.1.2-rc1\n"
     )
     assert drift.check_changelog_parity(rc_with_both_headings, "2.1.2-rc1")
 
@@ -1058,7 +1058,7 @@ def test_check_changelog_parity_strict_rc_vs_stable_mismatch() -> None:
         "# Changelog\n\n"
         "## [2.1.2-rc1] - 2026-12-08\n\n"
         "## [Unreleased]\n\n"
-        "[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.2-rc1...HEAD\n"
-        "[2.1.2-rc1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.1...v2.1.2-rc1\n"
+        "[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.2-rc1...HEAD\n"
+        "[2.1.2-rc1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.1...v2.1.2-rc1\n"
     )
     assert any("above current release heading" in msg for msg in drift.check_changelog_parity(bad_order, "2.1.2-rc1"))

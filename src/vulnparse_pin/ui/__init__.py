@@ -40,8 +40,9 @@ def __getattr__(name: str) -> Any:
             root_mod = str(exc.name or "").split(".", 1)[0]
             if root_mod in _OPTIONAL_TUI_DEPS:
                 raise ImportError(
-                    f"'{name}' requires optional TUI dependencies; install with: "
-                    f"pip install 'vulnparse-pin[ui]' (missing: {exc.name})"
+                    f"'{name}' requires optional Textual TUI dependencies (missing: {exc.name}). "
+                    "Use 'vpp gui' for the built-in zero-dependency local browser workbench, "
+                    "or install the terminal UI for SSH/headless sessions with: pip install 'vulnparse-pin[ui]'"
                 ) from exc
             raise
         return getattr(_tui_app, name)

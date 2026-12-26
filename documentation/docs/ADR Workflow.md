@@ -58,4 +58,4 @@ When uncertain, default to opening a brief ADR.
 
 - [Architecture Review Checklist](Architecture%20Review%20Checklist.md)
 - [Deprecation and Versioning Policy](Deprecation%20and%20Versioning%20Policy.md)
-- [Contributing](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/CONTRIBUTING.md)
+- [Contributing](https://github.com/NullEgress/VulnParse-Pin/blob/main/CONTRIBUTING.md)

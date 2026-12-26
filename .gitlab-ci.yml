@@ -572,7 +572,7 @@ rehearsal:homebrew-linux-formula:
 
       SDIST_NAME="$(basename "${sdists[0]}")"
       SDIST_SHA256="$(sha256sum "${sdists[0]}" | awk '{print $1}')"
-      SDIST_URL="https://github.com/QT-Ashley/VulnParse-Pin/releases/download/v${RELEASE_VERSION}/${SDIST_NAME}"
+      SDIST_URL="https://github.com/NullEgress/VulnParse-Pin/releases/download/v${RELEASE_VERSION}/${SDIST_NAME}"
       "${PY312}" packaging/build_homebrew_bottle.py render-formula \
         --version "${RELEASE_VERSION}" \
         --sdist-url "${SDIST_URL}" \

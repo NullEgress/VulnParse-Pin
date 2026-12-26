@@ -1417,7 +1417,7 @@ def test_root_dockerfile_dockerignore_and_release_ghcr_contract() -> None:
                 ["bash", "-c", meta_run],
                 env={
                     **os.environ,
-                    "GITHUB_REPOSITORY": "QT-Ashley/VulnParse-Pin",
+                    "GITHUB_REPOSITORY": "NullEgress/VulnParse-Pin",
                     "RELEASE_TAG": tag,
                     "GITHUB_OUTPUT": str(out_file),
                 },
@@ -1427,8 +1427,8 @@ def test_root_dockerfile_dockerignore_and_release_ghcr_contract() -> None:
             )
             assert proc.returncode == 0, proc.stderr
             out_text = out_file.read_text(encoding="utf-8")
-            assert "image_name=ghcr.io/qt-ashley/vulnparse-pin" in out_text
-            assert ("ghcr.io/qt-ashley/vulnparse-pin:latest" in out_text) is expect_latest
+            assert "image_name=ghcr.io/nullegress/vulnparse-pin" in out_text
+            assert ("ghcr.io/nullegress/vulnparse-pin:latest" in out_text) is expect_latest
         finally:
             if out_file.exists():
                 out_file.unlink()

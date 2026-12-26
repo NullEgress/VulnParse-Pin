@@ -1,6 +1,6 @@
 # Scoring and Prioritization Deep Dive
 
-This page details how VulnParse-Pin **v2.2.0** (`Apache-2.0`) computes dual-track risk scores (including bounded VulnCheck KEV++ / ENISA EUVD supplemental overlays), evaluates CISA BOD 26-04 / SSVC triage decisions and fail-closed VEX governance, computes `Remediation@1.0` minimum patch sets, ranks assets and findings in DuckDB, and detects cross-run priority drift and closed-loop handoff verification.
+This page details how VulnParse-Pin **v2.2.1** (`Apache-2.0`) computes dual-track risk scores (including bounded VulnCheck KEV++ / ENISA EUVD supplemental overlays), evaluates CISA BOD 26-04 / SSVC triage decisions and fail-closed VEX governance, computes `Remediation@1.0` minimum patch sets, ranks assets and findings in DuckDB, and detects cross-run priority drift and closed-loop handoff verification.
 
 ## Scope and Primary Implementation Files
 
@@ -27,7 +27,7 @@ VulnParse-Pin applies a real-world exploitation and exposure-first triage model:
 - Weight Track B risk and triage eligibility by scanner `detection_mode` (`signal_reliability`) and enforce fail-closed guardrails on uncorroborated static SAST findings.
 - Support both the `default` operational triage profile and the federal `bod-26-04` SSVC decision profile.
 
-## v2.2.0 DuckDB Pass Pipeline
+## v2.2.1 DuckDB Pass Pipeline
 
 `run_v2_duckdb_pipeline()` executes the canonical DuckDB-first pass DAG via `PassRunner`:
 
@@ -40,7 +40,7 @@ VulnParse-Pin applies a real-world exploitation and exposure-first triage model:
 7. `Summary@2.0` (`SummaryV2Pass`) → unified SQL summary aggregation
 
 > [!NOTE]
-> Legacy in-memory `ScanResult` passes (`Scoring@2.0`, `ACI@1.0`, `TopN@1.0`, `Summary@1.0`) remain available only for backward-compatible Python API callers; the v2.2.0 CLI exposes 14 subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `assets`, `simulate`, `triage`) operating over `.vpp.db` and `run_v2_duckdb_pipeline()` rather than the legacy in-memory pipeline.
+> Legacy in-memory `ScanResult` passes (`Scoring@2.0`, `ACI@1.0`, `TopN@1.0`, `Summary@1.0`) remain available only for backward-compatible Python API callers; the v2.2.1 CLI exposes 16 subcommands (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`) operating over `.vpp.db` and `run_v2_duckdb_pipeline()` rather than the legacy in-memory pipeline.
 
 ### Pre-KEV & EPSS Velocity Hydration (`populate_enrichment_snapshots`)
 

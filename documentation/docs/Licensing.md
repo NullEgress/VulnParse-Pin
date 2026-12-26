@@ -12,7 +12,7 @@ Practical implications:
 - Free for internal security operations, MSSP/consulting workflows, CI/CD pipelines, and hosted services without network source-disclosure obligations
 - Includes an explicit patent license grant from contributors (Section 3)
 - When redistributing or creating derivative works, you must retain copyright, patent, trademark, and attribution notices, include a copy of `LICENSE`, and preserve the attributions in `NOTICE` (Section 4)
-- See the repository [`LICENSE`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/LICENSE) and [`NOTICE`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/NOTICE) files for authoritative terms
+- See the repository [`LICENSE`](https://github.com/NullEgress/VulnParse-Pin/blob/main/LICENSE) and [`NOTICE`](https://github.com/NullEgress/VulnParse-Pin/blob/main/NOTICE) files for authoritative terms
 
 ## Version License Cut (Historical Releases)
 
@@ -29,10 +29,10 @@ Users requiring permissive Apache-2.0 licensing must use **v2.0.0 or later**.
 
 For general questions, support, or collaboration:
 
-- **Issues & Community**: [GitHub Issues](https://github.com/QT-Ashley/VulnParse-Pin/issues)
+- **Issues & Community**: [GitHub Issues](https://github.com/NullEgress/VulnParse-Pin/issues)
 - **General inquiries**: [info@vulnparse-pin.com](mailto:info@vulnparse-pin.com)
 - **Support requests**: [support@vulnparse-pin.com](mailto:support@vulnparse-pin.com)
-- **Security reports**: See [SECURITY.md](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/SECURITY.md)
+- **Security reports**: See [SECURITY.md](https://github.com/NullEgress/VulnParse-Pin/blob/main/SECURITY.md)
 
 ## Disclaimers
 

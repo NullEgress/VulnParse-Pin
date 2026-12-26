@@ -40,7 +40,7 @@ import sqlite3
 import stat
 import threading
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote as _url_quote, urlsplit, urlunsplit
 
 fcntl: Any
 try:
@@ -130,6 +130,18 @@ _CSV_LIMIT_LOCK = threading.Lock()
 
 def _utc_now_z() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _is_posix_hardlink(st: os.stat_result) -> bool:
+    return os.name == "posix" and int(getattr(st, "st_nlink", 1)) > 1
+
+
+def _is_sqlite_wal_header(header: bytes) -> bool:
+    return (
+        len(header) >= 20
+        and header[:16] == b"SQLite format 3\x00"
+        and (header[18] == 2 or header[19] == 2)
+    )
 
 
 def _reject_nan_constant(val: str) -> Any:
@@ -1245,6 +1257,15 @@ class VulnCheckEuvdCache:
                     raise ValueError(
                         f"Refusing non-regular VulnCheck/EUVD SQLite lockfile: {self.lock_path}"
                     )
+                if _is_posix_hardlink(fst):
+                    raise ValueError(
+                        f"Refusing hardlinked non-regular VulnCheck/EUVD SQLite lockfile "
+                        f"(st_nlink={fst.st_nlink}): {self.lock_path}"
+                    )
+                if not tighten_mode and os.name == "posix" and bool(fst.st_mode & stat.S_IWOTH):
+                    raise ValueError(
+                        f"Refusing world-writable VulnCheck/EUVD SQLite lockfile: {self.lock_path}"
+                    )
                 if tighten_mode and os.name == "posix" and hasattr(os, "fchmod"):
                     if (fst.st_mode & 0o077) != 0:
                         os.fchmod(fd_num, 0o600)
@@ -1275,12 +1296,12 @@ class VulnCheckEuvdCache:
                 ) from exc
             return _validate_open_fd(fd, tighten_mode=True)
 
-        # Shared (read-only) lock path: open existing lockfile read-only first
+        # Shared (read-only) lock path: open existing lockfile read-only without ever creating files on disk.
         try:
             fd = os.open(str(self.lock_path), ro_flags)
             return _validate_open_fd(fd, tighten_mode=False)
         except FileNotFoundError:
-            pass
+            return None
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise ValueError(
@@ -1293,50 +1314,6 @@ class VulnCheckEuvdCache:
             raise ValueError(
                 f"Unable to open VulnCheck/EUVD SQLite lockfile: {exc}"
             ) from exc
-
-        # Lockfile does not exist yet: avoid O_CREAT|O_RDWR on non-writable directories,
-        # otherwise try 0o600 creation to take LOCK_SH and degrade cleanly to unlocked
-        # read-only mode on RO mounts or missing directories.
-        parent_dir = self.lock_path.parent
-        if os.path.lexists(str(parent_dir)) and not os.access(str(parent_dir), os.W_OK):
-            return None
-        try:
-            fd = _open_rw_0600()
-        except FileNotFoundError:
-            return None
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise ValueError(
-                    f"Refusing symlink VulnCheck/EUVD SQLite lockfile: {self.lock_path}"
-                ) from exc
-            if exc.errno == errno.EISDIR:
-                raise ValueError(
-                    f"Refusing non-regular VulnCheck/EUVD SQLite lockfile: {self.lock_path}"
-                ) from exc
-            if exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM):
-                try:
-                    fd = os.open(str(self.lock_path), ro_flags)
-                    return _validate_open_fd(fd, tighten_mode=False)
-                except FileNotFoundError:
-                    return None
-                except OSError as ro_exc:
-                    if ro_exc.errno == errno.ELOOP:
-                        raise ValueError(
-                            f"Refusing symlink VulnCheck/EUVD SQLite lockfile: {self.lock_path}"
-                        ) from ro_exc
-                    if ro_exc.errno == errno.EISDIR:
-                        raise ValueError(
-                            f"Refusing non-regular VulnCheck/EUVD SQLite lockfile: {self.lock_path}"
-                        ) from ro_exc
-                    if ro_exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM):
-                        return None
-                    raise ValueError(
-                        f"Unable to open VulnCheck/EUVD SQLite lockfile: {ro_exc}"
-                    ) from ro_exc
-            raise ValueError(
-                f"Unable to open VulnCheck/EUVD SQLite lockfile: {exc}"
-            ) from exc
-        return _validate_open_fd(fd, tighten_mode=True)
 
     @contextlib.contextmanager
     def _process_lock(self, *, exclusive: bool) -> Iterator[None]:
@@ -1377,7 +1354,7 @@ class VulnCheckEuvdCache:
                         raise ValueError(
                             f"Refusing symlink VulnCheck/EUVD SQLite lockfile: {self.lock_path}"
                         )
-                    if not stat.S_ISREG(lst.st_mode):
+                    if not stat.S_ISREG(lst.st_mode) or _is_posix_hardlink(lst):
                         raise ValueError(
                             f"Refusing non-regular VulnCheck/EUVD SQLite lockfile: {self.lock_path}"
                         )
@@ -1459,6 +1436,8 @@ class VulnCheckEuvdCache:
             raise ValueError(f"Refusing symlink {label}: {file_path}")
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Refusing non-regular {label}: {file_path}")
+        if _is_posix_hardlink(st):
+            raise ValueError(f"Refusing hardlinked non-regular {label} (st_nlink={st.st_nlink}): {file_path}")
         if os.name == "posix" and (st.st_mode & 0o077) != 0:
             raise ValueError(
                 f"Refusing permissive permissions ({oct(stat.S_IMODE(st.st_mode))}) on {label}: "
@@ -1491,6 +1470,10 @@ class VulnCheckEuvdCache:
             fst = os.fstat(fd)
             if not stat.S_ISREG(fst.st_mode):
                 raise ValueError(f"Refusing non-regular {label}: {file_path}")
+            if _is_posix_hardlink(fst):
+                raise ValueError(
+                    f"Refusing hardlinked non-regular {label} (st_nlink={fst.st_nlink}): {file_path}"
+                )
             if os.name == "posix" and (fst.st_mode & 0o077) != 0:
                 raise ValueError(
                     f"Refusing permissive permissions ({oct(stat.S_IMODE(fst.st_mode))}) on {label}: "
@@ -1508,14 +1491,25 @@ class VulnCheckEuvdCache:
     def _compute_db_sha256(self) -> str:
         fd = self._open_verified_readonly_fd(self.db_path, label="VulnCheck/EUVD SQLite cache")
         digest = hashlib.sha256()
+        header_buf = bytearray()
         with os.fdopen(fd, "rb") as fh:
             for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                if len(header_buf) < 20:
+                    header_buf.extend(chunk[: 20 - len(header_buf)])
                 digest.update(chunk)
+        if _is_sqlite_wal_header(bytes(header_buf)):
+            raise ValueError(
+                f"Refusing unexpected SQLite journal/WAL sidecar mode (WAL header) at rest: {self.db_path.name}"
+            )
         return digest.hexdigest()
 
     def _read_verified_sig_payload(self) -> Dict[str, Any]:
         fd = self._open_verified_readonly_fd(self.sig_path, label="VulnCheck/EUVD SQLite signature")
         with os.fdopen(fd, "rb") as fh:
+            if os.fstat(fh.fileno()).st_size > _MAX_SIG_BYTES:
+                raise ValueError(
+                    f"VulnCheck/EUVD SQLite signature exceeds maximum size ({_MAX_SIG_BYTES} bytes)."
+                )
             raw_bytes = _read_bounded_stream_bytes(
                 fh,
                 max_bytes=_MAX_SIG_BYTES,
@@ -1533,7 +1527,11 @@ class VulnCheckEuvdCache:
     def _verify_integrity_fail_closed(self) -> Dict[str, Any]:
         self._check_all_paths_no_symlinks(forbid_journal_sidecars=True)
         self._assert_regular_owner_only_path(self.db_path, label="VulnCheck/EUVD SQLite cache")
-        self._assert_regular_owner_only_path(self.sig_path, label="VulnCheck/EUVD SQLite signature")
+        st_sig = self._assert_regular_owner_only_path(self.sig_path, label="VulnCheck/EUVD SQLite signature")
+        if st_sig.st_size > _MAX_SIG_BYTES:
+            raise ValueError(
+                f"VulnCheck/EUVD SQLite signature exceeds maximum size ({_MAX_SIG_BYTES} bytes)."
+            )
 
         payload = self._read_verified_sig_payload()
         schema_ver = payload.get("schema_version")
@@ -1758,16 +1756,51 @@ class VulnCheckEuvdCache:
 
     @contextlib.contextmanager
     def _open_readonly_sqlite(self) -> Iterator[sqlite3.Connection]:
-        """Open the verified SQLite cache strictly read-only (`mode=ro`, `uri=True`) after symlink/mode checks."""
+        """Open the verified SQLite cache strictly read-only (`mode=ro&immutable=1`) after header/hardlink/TOCTOU checks."""
         self._check_all_paths_no_symlinks(forbid_journal_sidecars=True)
-        self._assert_regular_owner_only_path(self.db_path, label="VulnCheck/EUVD SQLite cache")
-        ro_uri = f"{Path(os.path.abspath(str(self.db_path))).as_uri()}?mode=ro"
+        st_before = self._assert_regular_owner_only_path(self.db_path, label="VulnCheck/EUVD SQLite cache")
+        fd = self._open_verified_readonly_fd(self.db_path, label="VulnCheck/EUVD SQLite cache")
+        with os.fdopen(fd, "rb") as hdr_fh:
+            st_fd = os.fstat(hdr_fh.fileno())
+            if (st_fd.st_dev, st_fd.st_ino) != (st_before.st_dev, st_before.st_ino):
+                raise ValueError(
+                    f"VulnCheck/EUVD SQLite cache changed before read-only open: {self.db_path}"
+                )
+            hdr_bytes = hdr_fh.read(20)
+        if _is_sqlite_wal_header(hdr_bytes):
+            raise ValueError(
+                f"Refusing unexpected SQLite journal/WAL sidecar mode (WAL header) at rest: {self.db_path.name}"
+            )
+        st_pre = self._assert_regular_owner_only_path(self.db_path, label="VulnCheck/EUVD SQLite cache")
+        if (st_pre.st_dev, st_pre.st_ino) != (st_before.st_dev, st_before.st_ino):
+            raise ValueError(
+                f"VulnCheck/EUVD SQLite cache changed before SQLite connect: {self.db_path}"
+            )
+        abs_db = os.path.abspath(str(self.db_path))
+        ro_uri = (
+            f"{Path(abs_db).as_uri()}?mode=ro&immutable=1"
+            if os.name == "nt"
+            else f"file:{_url_quote(abs_db)}?mode=ro&immutable=1"
+        )
         conn = sqlite3.connect(ro_uri, uri=True)
+        body_exc = False
         try:
             conn.execute("PRAGMA query_only = ON")
             yield conn
+        except BaseException:
+            body_exc = True
+            raise
         finally:
             conn.close()
+            if not body_exc:
+                self._check_all_paths_no_symlinks(forbid_journal_sidecars=True)
+                st_after = self._assert_regular_owner_only_path(
+                    self.db_path, label="VulnCheck/EUVD SQLite cache"
+                )
+                if (st_after.st_dev, st_after.st_ino) != (st_before.st_dev, st_before.st_ino):
+                    raise ValueError(
+                        f"VulnCheck/EUVD SQLite cache changed during read-only inspection: {self.db_path}"
+                    )
 
     def _verify_sqlite_health_readonly(self) -> None:
         try:

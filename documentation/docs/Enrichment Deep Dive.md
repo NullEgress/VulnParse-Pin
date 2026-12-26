@@ -1,10 +1,10 @@
 # Enrichment Deep Dive
 
-This document explains VulnParse-Pin **v2.2.0** (`Apache-2.0`) threat-intelligence enrichment sources, unified CVSS provenance, EPSS velocity and Pre-KEV hydration, VulnCheck KEV++ & ENISA EUVD overlays, DuckDB snapshot hydration (`enrichment_snapshots`), and fail-closed security controls.
+This document explains VulnParse-Pin **v2.2.1** (`Apache-2.0`) threat-intelligence enrichment sources, unified CVSS provenance, EPSS velocity and Pre-KEV hydration, VulnCheck KEV++ & ENISA EUVD overlays, DuckDB snapshot hydration (`enrichment_snapshots`), and fail-closed security controls.
 
 ## Purpose
 
-Enrichment augments normalized findings with external threat intelligence and authoritative severity/exploitability provenance without overwriting raw scanner observations. In **v2.2.0**, matched CVE and Package URL (`package_purl`) intelligence—alongside trailing EPSS velocity metrics, optional offline `PreKEVModel` breakout predictions, and VulnCheck KEV++ / ENISA EUVD extended intelligence—is hydrated per `run_id` into DuckDB's `enrichment_snapshots` table and `runs.intel_metadata_json`.
+Enrichment augments normalized findings with external threat intelligence and authoritative severity/exploitability provenance without overwriting raw scanner observations. In **v2.2.1**, matched CVE and Package URL (`package_purl`) intelligence—alongside trailing EPSS velocity metrics, optional offline `PreKEVModel` breakout predictions, and VulnCheck KEV++ / ENISA EUVD extended intelligence—is hydrated per `run_id` into DuckDB's `enrichment_snapshots` table and `runs.intel_metadata_json`.
 
 ## Enrichment Sources (7 Source Families / 6 Signed SQLite Caches)
 

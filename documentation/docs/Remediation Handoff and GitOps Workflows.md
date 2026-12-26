@@ -1,6 +1,6 @@
 # Remediation Handoff and GitOps Workflows
 
-VulnParse-Pin `v2.2.0` closes the loop between vulnerability prioritization, engineering remediation, and Git-based governance—without requiring a central database server or SaaS backend.
+VulnParse-Pin `v2.2.1` closes the loop between vulnerability prioritization, engineering remediation, and Git-based governance—without requiring a central database server or SaaS backend.
 
 This guide covers two complementary workflows:
 
@@ -63,7 +63,7 @@ vpp diff --db .vpp.db --base wave1 --target wave2 \
   --fail-on handoff-unverified
 ```
 
-*(Note: `--base` and `--target` are convenient option aliases for positional `base` and `target` arguments on `vpp diff`. You can also pass a stored `hof_v1_...` ID directly to `--verify-handoff`, or pass `--handoff-hmac-env` to require a valid HMAC signature during verification. Ready-to-copy CI pipelines wiring this full loop are available in [`examples/ci/github-actions-vpp-closed-loop-gitops.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml) and [`examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml).)*
+*(Note: `--base` and `--target` are convenient option aliases for positional `base` and `target` arguments on `vpp diff`. You can also pass a stored `hof_v1_...` ID directly to `--verify-handoff`, or pass `--handoff-hmac-env` to require a valid HMAC signature during verification. Ready-to-copy CI pipelines wiring this full loop are available in [`examples/ci/github-actions-vpp-closed-loop-gitops.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml) and [`examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml).)*
 
 #### Exact Verification Statuses
 
@@ -72,7 +72,7 @@ vpp diff --db .vpp.db --base wave1 --target wave2 \
 | Status | Meaning | `--fail-on handoff-unverified` Exit Code |
 | --- | --- | :---: |
 | **`REGRESSED_OR_NEW_EXPOSURE`** | One or more new `P1` or CISA KEV findings appeared on a touched asset (takes highest precedence even if all original findings closed). | `2` (Fail) |
-| **`UNVERIFIED_ASSET_MISSING`** | One or more `touched_asset_ids` are absent from the target run's `assets` table—preventing empty or host-dropped scans from minting false `VERIFIED_CLOSED` results. | `2` (Fail) |
+| **`UNVERIFIED_ASSET_MISSING`** | One or more `touched_asset_ids` are absent from the target run's `assets` table—preventing empty or host-dropped scans from minting false `VERIFIED_CLOSED` results. `vpp` prints diagnostic code **`VPP_HANDOFF_ASSET_MISSING`**, explaining that a disappeared host does not prove remediation, and advises checking host reachability/scope, re-scanning missing hosts, and running `vpp assets audit --db <db_path>`. | `2` (Fail) |
 | **`VERIFIED_CLOSED`** | All touched assets are present in the target run, all expected findings are absent or validly `mitigated`, and `0` new `P1` or CISA KEV exposures appeared. | `0` (Pass) |
 | **`PARTIALLY_CLOSED`** | All touched assets are present and some expected findings closed, but one or more targeted findings remain active (with `0` new `P1`/KEV regressions). | `2` (Fail) |
 | **`UNRESOLVED`** | All touched assets are present, `0` expected findings were resolved, and `0` new `P1`/KEV regressions occurred. | `2` (Fail) |
@@ -91,7 +91,7 @@ vpp diff --db .vpp.db --base wave1 --target wave2 \
 
 ## 2. Zero-Server GitOps Overlays (`assets.d/` & `decisions.d/`)
 
-Single monolithic `assets.yaml` and `decisions.yaml` files create Git merge conflicts when multiple teams propose asset tags or CVE deferrals at the same time. In `v2.2.0`, every `--assets` and `--decisions` flag across `vpp scan`, `vpp diff`, `vpp ui`, `vpp gui`, `vpp export`, `vpp assets`, and `vpp mcp` accepts **either a single file or a directory** (`assets.d/` / `decisions.d/`).
+Single monolithic `assets.yaml` and `decisions.yaml` files create Git merge conflicts when multiple teams propose asset tags or CVE deferrals at the same time. In `v2.2.1`, every `--assets` and `--decisions` flag across `vpp scan`, `vpp diff`, `vpp ui`, `vpp gui`, `vpp export`, `vpp assets`, and `vpp mcp` accepts **either a single file or a directory** (`assets.d/` / `decisions.d/`).
 
 ### How Overlay Directories Work
 
@@ -111,9 +111,31 @@ security-policy/
 3. **Symlink & Size Safety:** Any symlinked directory, symlinked fragment, non-regular file (FIFO/device/socket), fragment over `32 MiB`, or directory over `64 MiB` is rejected fail-closed.
 4. **Single-Pass Aggregate SHA-256:** Each fragment is read once into memory for both YAML parsing and hashing, producing a deterministic aggregate SHA-256 recorded in DuckDB (`runs.assets_sha256`, `runs.decisions_sha256`) and `RunManifest`.
 
+### Bootstrapping a GitOps Workspace (`vpp init`)
+
+Before creating fragments by hand, bootstrap `vpp.toml` plus starter `assets.d/` and `decisions.d/` overlay directories in your repository root:
+
+```bash
+# Interactive wizard (or pass --non-interactive --persona devsecops)
+vpp init
+
+# Read-only validation of vpp.toml and referenced overlay paths (including symlink/sidecar checks)
+vpp init --check
+```
+
+`vpp.toml` uses a closed allowlist of safe workspace defaults (`version`, `db`, `assets`, `decisions`, `vex`, `profile`, `ml_mode`, `offline`, `intel_cache_dir`, `output_dir`, `default_export_format`, `gui_port`) and rejects privileged or safety-relaxing keys (`VPP_CONFIG_PRIVILEGED_KEY`) as well as unknown keys (`VPP_CONFIG_UNKNOWN_KEY`) fail-closed. Inspect active settings and where each value came from with `vpp config show`, or bypass workspace config loading on any command with `--no-config`.
+
 ### Generating Reviewable PR Fragments (`vpp defer`, MCP & GUI)
 
-Instead of editing `.vpp.db` or overwriting a shared `decisions.yaml`, generate a standalone, schema-validated fragment for Pull Request review:
+On an interactive terminal, running `vpp defer` without all required flags (`--asset`, `--id`, `--status`, `--owner`, `--rationale`) launches the **guided interactive deferral wizard**:
+
+- **Option 1 (default unless `--db` or `--expected-sha256` was passed):** Emits a standalone GitOps fragment (`decisions.d/<id>.yaml`) with **zero DuckDB mutation**, ideal for PR/MR review.
+- **Option 2:** Upserts into your configured `--decisions` target (`decisions.yaml` by default) with automatic optimistic concurrency SHA-256 checking (using `absent` if the file does not yet exist).
+- Before writing, the wizard displays a full **Decision Preview** and asks `Write decision? [y/N]: `. After saving, it prints an exact, shell-quoted **`Reproducible CLI command:`** (`vpp defer --non-interactive ...`) ready to paste into PR descriptions or audit logs.
+
+In CI or non-TTY scripts (or whenever `--non-interactive` is passed), missing required flags fail closed immediately with exit code **`2`** (`VPP_NON_TTY_INTERACTIVE_BLOCKED`) instead of hanging on prompts.
+
+To emit a standalone, schema-validated fragment non-interactively without editing `.vpp.db` or overwriting a shared `decisions.yaml`:
 
 ```bash
 # Write <decision_id>.yaml directly into decisions.d/ without touching DuckDB
@@ -141,9 +163,9 @@ vpp defer ... --output-fragment pr-waivers/curl-deferral.yaml
 When teams or agents update shared `decisions.yaml` / `decisions.d/` or `assets.yaml` / `assets.d/` targets directly, VulnParse-Pin protects against silent lost updates:
 
 - **Directory File Lock (`.vpp.lock`):** Directory mutations acquire an advisory lock on `.vpp.lock` inside the overlay directory and perform atomic write + DuckDB rollback if any step fails.
-- **CLI (`vpp defer --expected-sha256 <digest>`):** Verifies the current on-disk `decisions` SHA-256 before writing; if another user modified the policy first, `vpp defer` aborts without overwriting their changes.
-- **MCP (`vpp_propose_deferral`):** Accepts `expected_decisions_sha256` / `expected_sha256` and rejects stale writes fail-closed when the on-disk decisions digest has changed.
-- **GUI (`vpp gui`):** Supports `expected_decisions_sha256` / `expected_assets_sha256` / `expected_sha256` and HTTP `ETag` / `If-Match` headers, returning **HTTP `409 Conflict`** with the current on-disk digest when stale state is detected.
+- **CLI (`vpp defer --expected-sha256 <digest>`):** Verifies the current on-disk `decisions` SHA-256 before writing; if another user modified the policy first, `vpp defer` aborts with **`VPP_OCC_CONFLICT`** without overwriting their changes. Pass **`--expected-sha256 absent`** as a create-only guard when you want `vpp defer` to fail if the target `decisions.yaml` already exists.
+- **MCP (`vpp_propose_deferral`):** Accepts `expected_decisions_sha256` / `expected_sha256` and rejects stale writes fail-closed (`VPP_OCC_CONFLICT`) when the on-disk decisions digest has changed.
+- **GUI (`vpp gui`):** Supports `expected_decisions_sha256` / `expected_assets_sha256` / `expected_sha256` and HTTP `ETag` / `If-Match` headers, returning **HTTP `409 Conflict`** (`VPP_OCC_CONFLICT`) with an **`OCC ETag`** banner showing expected vs. current on-disk digests. Your pending browser edits are preserved—click **`Reload Latest State`** to refresh cleanly before submitting again.
 
 ---
 
@@ -151,8 +173,8 @@ When teams or agents update shared `decisions.yaml` / `decisions.d/` or `assets.
 
 - [BOD 26-04 Forensic Triage Tutorial](BOD%2026-04%20Forensic%20Triage%20Tutorial.md)
 - [ADR-0005: Remediation Handoff (`RemediationHandoff@1.0`) & Zero-Server GitOps Seam](adr/ADR-0005-remediation-handoff-and-gitops.md)
-- [GitHub Actions Closed-Loop GitOps CI Template](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml)
-- [GitLab CI Closed-Loop GitOps CI Template](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml)
+- [GitHub Actions Closed-Loop GitOps CI Template](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml)
+- [GitLab CI Closed-Loop GitOps CI Template](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml)
 - [Accuracy and Validation Benchmarks](Accuracy%20and%20Validation%20Benchmarks.md)
 - [Workflow Examples](Workflow%20Examples.md)
 - [Configs Reference](Configs.md)

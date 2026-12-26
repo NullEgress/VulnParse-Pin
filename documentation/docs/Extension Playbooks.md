@@ -1,6 +1,6 @@
 # Extension Playbooks
 
-This guide provides step-by-step playbooks for extending VulnParse-Pin **v2.2.0** (`Apache-2.0`) while keeping streaming memory bounded, DuckDB workspaces safe across upgrades, and runtime dependencies free of copyleft packages.
+This guide provides step-by-step playbooks for extending VulnParse-Pin **v2.2.1** (`Apache-2.0`) while keeping streaming memory bounded, DuckDB workspaces safe across upgrades, and runtime dependencies free of copyleft packages.
 
 ## Playbook 1: Add a New Streaming Parser
 
@@ -133,4 +133,4 @@ pytest tests/test_cli_v2.py tests/test_cli_v21_roundtable.py tests/test_iter2_cr
 - [Pipeline System](Pipeline%20System.md)
 - [Enrichment Seam Contract](Enrichment%20Seam%20Contract.md)
 - [Config Seam Contract](Config%20Seam%20Contract.md)
-- [Contributing](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/CONTRIBUTING.md)
+- [Contributing](https://github.com/NullEgress/VulnParse-Pin/blob/main/CONTRIBUTING.md)

@@ -15,7 +15,7 @@ We appreciate your interest in responsibly disclosing security vulnerabilities i
 
 1. **GitHub Private Vulnerability Reporting (Preferred)**:
    Submit a private security advisory directly via GitHub:
-   - [Report a vulnerability on GitHub](https://github.com/QT-Ashley/VulnParse-Pin/security/advisories/new)
+   - [Report a vulnerability on GitHub](https://github.com/NullEgress/VulnParse-Pin/security/advisories/new)
    - Or navigate to the repository **Security** tab → **Advisories** → **Report a vulnerability**.
 
 2. **Security Email (Alternative)**:

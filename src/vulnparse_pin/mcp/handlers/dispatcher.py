@@ -57,6 +57,7 @@ from vulnparse_pin.mcp.handlers.tool_specs import build_mcp_tool_specs
 from vulnparse_pin.mcp.handlers.triage_handlers import McpTriageHandlersMixin
 from vulnparse_pin.storage.db import VppDatabase, _check_no_symlinks_or_loops, _validate_duckdb_paths
 from vulnparse_pin.storage.repositories import list_runs
+from vulnparse_pin.utils.http_hardening import _redact_http_error_message
 
 
 class McpToolDispatcher(
@@ -155,10 +156,18 @@ class McpToolDispatcher(
                                 loc = "/".join(str(p) for p in exc.path) if exc.path else "<root>"
                                 raise ValueError(f"Invalid arguments at {loc}: {exc.message}") from exc
                         return spec.handler(args)
+                    except FilePermissionError as exc:
+                        safe_err = _redact_http_error_message(
+                            str(exc), config=self.config, pfh=self.pfh
+                        )
+                        return _tool_result(
+                            f"Error: {safe_err}",
+                            {"error": safe_err, "error_type": "FilePermissionError"},
+                            is_error=True,
+                        )
                     except (
                         ValueError,
                         FilePathError,
-                        FilePermissionError,
                         FileNotFoundError,
                         OSError,
                         duckdb.Error,
@@ -166,7 +175,10 @@ class McpToolDispatcher(
                         VppError,
                         YAMLError,
                     ) as exc:
-                        return _tool_result(f"Error: {exc}", {"error": str(exc)}, is_error=True)
+                        safe_err = _redact_http_error_message(
+                            str(exc), config=self.config, pfh=self.pfh
+                        )
+                        return _tool_result(f"Error: {safe_err}", {"error": safe_err}, is_error=True)
 
     def _resolve_active_app_paths(self) -> AppPaths:
         """Resolve active workspace/user AppPaths (matching Phase 1 F-05)."""

@@ -10,13 +10,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Upgrade Notes
 
 - **Clean License Cut at `v2.0.0`**: Releases `v1.0.0–v1.2.2` remain licensed under `AGPL-3.0-or-later`. Starting with `v2.0.0`, VulnParse-Pin is licensed under `Apache-2.0` with zero copyleft Python runtime dependencies.
-- **Subcommand CLI**: 14 shipped subcommands (`vpp scan`, `vpp demo`, `vpp diff`, `vpp ui`, `vpp gui`, `vpp export`, `vpp verify`, `vpp defer`, `vpp intel`, `vpp ml`, `vpp mcp`, `vpp assets`, `vpp simulate`, `vpp triage`) with a transparent compatibility shim for legacy flags (`-f`/`--file`, `--demo`, `--verify-runmanifest`).
+- **Subcommand CLI**: 16 shipped subcommands grouped into 3 tiers (`Core Daily Workflow`: `demo`, `init`, `scan`, `gui`, `diff`, `export`; `Triage & Governance`: `defer`, `simulate`, `assets`, `triage`, `verify`, `config`; `Automation & Advanced`: `ui`, `mcp`, `intel`, `ml`) with a transparent compatibility shim for legacy flags (`-f`/`--file`, `--demo`, `--verify-runmanifest`).
 - **Offline `vpp demo`**: `vpp demo` runs 100% offline in under 2 seconds using a compact bundled multi-scanner demo pack and miniature intelligence snapshot, emitting Decision Defense Dossiers, Executive Roadmaps, `remediation_simulator.html`, and `RunManifest` v2 (`vpp demo` opens `vpp ui`; `vpp demo --gui` launches the zero-dependency browser workbench).
 - **Persistent DuckDB Workspace**: Runs persist into a 17-table `.vpp.db` workspace (`0o600` POSIX permissions) enabling scan-over-scan `vpp diff`, Decision Defense Dossiers, counterfactual patch simulation (`vpp simulate`), BOD 26-04 forensic triage tracking (`triage_runs`), zero-dependency browser GUI (`vpp gui`), and optional Textual TUI (`pip install "vulnparse-pin[ui]"`).
 - **Native Distro Packages & Homebrew (`[ui]` Bundled)**: Universal `.deb` (`amd64`, `arm64`) and `.rpm` (`x86_64`, `aarch64`) packages from `https://pkg.vulnparse-pin.com` and Homebrew bottles (`brew install qt-ashley/tap-vpp/vulnparse-pin` via `QT-Ashley/homebrew-tap-vpp`) bundle `[ui]` (`textual`), `vpp.1`/`vulnparse-pin.1` man pages, and `bash`/`zsh`/`fish` completions out of the box. Linux `.deb`/`.rpm` packages also embed relocatable CPython `3.12.16` under `/opt/vulnparse-pin`, requiring zero system Python setup.
 - **Config & Scoring `v2`**: Packaged configs advance to `version: v2` (`config.yaml`, `scoring.json`), adding monotonic EPSS v5 piecewise breakpoints, `NVD > CNA > GHSA > OSV > Scanner-Supplied > Missing` CVSS provenance, Signal Reliability weights, and `--profile bod-26-04` SSVC triage. Legacy `v1` config files continue loading with structured migration warnings.
 
 ## [Unreleased]
+
+## [2.2.1] - 2026-12-26 Day-2 Ergonomics, Workspace Config (`vpp.toml`), Guided Write Flows, Actionable Diagnostics & NullEgress Org Parity
+
+### Added
+
+- **Zero-Dependency Workspace Defaults (`vpp.toml`, `vpp init`, `vpp config show`)**: Added a pure-stdlib (`tomllib`) workspace configuration loader with `.git`-bounded upward discovery, global `--config` / `--no-config`, strict `Explicit CLI > vpp.toml > Built-in Default` precedence (including `--offline` / `--no-offline` and `output_dir` coexistence across `export`, `triage plan`, and `triage pack`), interactive and CI-safe `vpp init --non-interactive --persona <sysadmin|msp|devsecops|fceb>` (`--check`, `--force` with atomic pre-snapshot rollback), and `vpp config show [--json]`.
+- **Interactive Guided Write Flows (`vpp defer` TTY Wizard & `vpp intel status` Freshness UX)**:
+  - Running `vpp defer` with omitted required flags on an interactive terminal now launches a guided stdlib wizard with read-only `.vpp.db` asset/finding hints, OCC protection, GitOps fragment defaults (`decisions.d/<slug>.yaml` with zero DB mutation), confirmation preview, and reproducible copy-pasteable `--non-interactive` CLI command output. Non-TTY stdin or `--non-interactive` fails closed immediately with exit code `2` (`VPP_NON_TTY_INTERACTIVE_BLOCKED`).
+  - Enhanced `vpp intel status` with `Age`, `Freshness`, `Integrity` (preserving `integrity=<health>` compatibility), `Rows`, and online/air-gap `Next Steps` recovery guidance.
+- **Actionable Fail-Closed Diagnostics (`VppDiagnostic` / `VPP_*` Codes)**: Wired terminal-sanitized plain-English causes and exact recovery commands across all 7 strict fail-closed friction points—BOM-less UTF-16 (`VPP_ENCODING_BOMLESS_UTF16`), XML DTD/ENTITY/prolog (`VPP_XML_FORBIDDEN_CONSTRUCT`), duplicate/symlinked `.d/` overlays (`VPP_OVERLAY_DUPLICATE_ID`, `VPP_OVERLAY_SYMLINK_REJECTED`), OCC `409 Conflict` (`VPP_OCC_CONFLICT`), `UNVERIFIED_ASSET_MISSING` (`VPP_HANDOFF_ASSET_MISSING`), `VEX_CONFLICT_OVERRIDE` (`VPP_VEX_CONFLICT_OVERRIDE`), and missing/stale offline intel caches (`VPP_OFFLINE_INTEL_CACHE_MISSING`, `VPP_OFFLINE_INTEL_CACHE_STALE`)—without weakening any security guard or changing exit/HTTP status codes.
+- **Interface Hierarchy, Grouped `vpp --help` & `vpp gui` Cognitive-Load Polish**:
+  - Grouped all `16` CLI subcommands into 3 tiers (`Core Daily Workflow`, `Triage & Governance`, `Automation & Advanced`) with updated man pages and Bash/Fish/Zsh completions supporting top-level `--config` and nested subcommands.
+  - Added a compact **Workspace & Mode Header** (`Read-Only Mode` vs `Writable Mode (--allow-write)`, basename-only `DB:`/`Config:` pills), 7 inline plain-English glossary tooltips (`Track A`, `Track B`, `Pre-KEV`, `Shadow ML`, `OCC ETag`, `UNVERIFIED_ASSET_MISSING`, `VEX_CONFLICT_OVERRIDE`), and a non-destructive HTTP `409` `Reload Latest State` banner to `vpp gui` (preserving `< 200 KB` HTML size, zero `innerHTML`, zero external URLs, and strict CSP).
+
+### Security & Hardening
+
+- **Fail-Closed `vpp.toml` Privilege & Filesystem Boundary**: Enforced a closed `12`-key non-privileged allowlist, recursive rejection of `42` privileged/safety-relaxing keys (`allow_write`, `mcp_scopes`, `allow_large`, `host`, `allowed_hosts`, `auth_token*`, `webhook_*`, etc. -> `VPP_CONFIG_PRIVILEGED_KEY`), `O_DIRECTORY | O_NOFOLLOW` pinned opens, POSIX hardlink (`st_nlink > 1`) & world-writable (`S_IWOTH`) refusal, `1 MiB` size cap, relative workspace containment, pairwise/sidecar collision checks, and cross-surface protected-target output guards across CLI, TUI, MCP, and GUI writers.
+- **Read-Only SQLite Integrity Hardening Across All 6 Threat-Intel Caches**: Enforced a `64 KiB` `.sig.json` read cap, WAL-mode header rejection, `?mode=ro&immutable=1` zero-mutation read-only inspection (including non-creating RO `.lock` handling for `vulncheck_euvd_cache.sqlite3`), POSIX hardlink refusal, `(st_dev, st_ino)` TOCTOU checks, and exact offending-sidecar removal guidance.
+- **Linear-Time `O(N)` HTTP Host-Path Redaction & Thread-Safe YAML Parsing**: Hardened GUI/MCP error/OCC diagnostics against host-path leakage (including Win32 UNC/mixed-slash/`file://` paths) with linear-time bounds, and replaced module-level `ruamel.yaml` parser state with per-call thread-safe instances.
+
+### Changed
+
+- **Canonical GitHub Organization Migration**: Migrated repository, release, raw-asset, badge, and man-page URLs to `https://github.com/NullEgress/VulnParse-Pin`, GHCR OCI images to `ghcr.io/nullegress/vulnparse-pin:2.2.1`, and MCP Registry / Glama metadata to `io.github.NullEgress/vulnparse-pin` and `https://glama.ai/mcp/servers/NullEgress/VulnParse-Pin`.
+- **Zero New Runtime Dependencies**: Kept core runtime dependencies unchanged in `pyproject.toml` (`textual` / `rich` remain optional under `[ui]`) and maintained the `<= 750 LOC` modularization budget across all `cli/subcommands/` and `mcp/handlers/` modules.
 
 ## [2.2.0] - 2026-12-16 Proven Accuracy Campaign, Remediation Handoff, OCSF Cloud Ingestion, Native VEX & Zero-Server GitOps
 
@@ -292,7 +316,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Streaming Exporters & Chunked `RunManifest` (`utils/csv_exporter.py`, `utils/reportgen.py`, `utils/runmanifest.py`)**: Added `export_duckdb_csv` (with `_sanitize_csv_cell`), `export_duckdb_json` (streaming asset-by-asset), `build_runmanifest_from_db`, and 1 MB chunked `_file_sha256`.
 - **Subcommand CLI, Offline Demo & Textual TUI (`cli/args.py`, `main.py`, `ui/app.py`, `resources/demo/`)**: Added `scan`, `demo` (<2s 100% offline multi-scanner pack), `diff`, `ui` (optional `vulnparse-pin[ui]` Textual TUI with filters `1–4`/`t`/`k`/`u`/`/`, live `score_trace`, `d` diff tab, `e`/`E` dossier export, `f` deferral modal), `export`, `verify`, `defer`, and `intel` subcommands plus legacy flag compatibility shim.
 - **CI Templates, Scale Benchmark & Demo Capture**: Added copy-pasteable Trivy + `vpp` workflows in `examples/ci/` (`github-actions-trivy-vpp.yml`, `gitlab-ci-trivy-vpp.yml`), reproducible 500k–700k scale benchmark harness `benchmarks/bench_scale.py`, and Charm VHS script `documentation/demo/vpp-demo.tape`.
-- **Portable Multi-Arch OCI Container (`ghcr.io/qt-ashley/vulnparse-pin`)**: Added multi-stage non-root `Dockerfile` (`uid=10001`, `--read-only` rootfs compatible, `[ui]` Textual support) and multi-arch (`linux/amd64`, `linux/arm64`) GHCR publishing in `.github/workflows/release.yml` with pre-push read-only container smoke checks, SBOMs, and build provenance attestations.
+- **Portable Multi-Arch OCI Container (`ghcr.io/nullegress/vulnparse-pin`)**: Added multi-stage non-root `Dockerfile` (`uid=10001`, `--read-only` rootfs compatible, `[ui]` Textual support) and multi-arch (`linux/amd64`, `linux/arm64`) GHCR publishing in `.github/workflows/release.yml` with pre-push read-only container smoke checks, SBOMs, and build provenance attestations.
 - **Operational Regression Harness (`tests/operational/`)**: Added end-to-end operational test suites covering proprietary vendor-export torture cases, real-world workflows and deployment artifacts, TUI/CLI ergonomics, and documentation/examples truthfulness.
 
 ### Changed
@@ -724,13 +748,14 @@ Incident Response, forensics, and compliance teams can now rely on the RunManife
 - Fixed downstream scoring/reporting usage of asset identity to avoid relying on finding-level IDs.
 - Resolved various unused import and unused variable issues in parser modules.
 
-[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.2.0...HEAD
-[2.2.0]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.2...v2.2.0
-[2.1.2]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.1...v2.1.2
-[2.1.1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.0...v2.1.1
-[2.1.0]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.0.1...v2.1.0
-[2.0.1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.0.0...v2.0.1
-[2.0.0]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v1.2.2...v2.0.0
+[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.0...v2.2.1
+[2.2.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.2...v2.2.0
+[2.1.2]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.1...v2.1.2
+[2.1.1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.0...v2.1.1
+[2.1.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.0.1...v2.1.0
+[2.0.1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.0.0...v2.0.1
+[2.0.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v1.2.2...v2.0.0
 [1.2.2]: https://github.com/VulnParse-Pin/VulnParse-Pin/compare/v1.2.1...v1.2.2
 [1.2.0]: https://github.com/VulnParse-Pin/VulnParse-Pin/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/VulnParse-Pin/VulnParse-Pin/compare/v1.1.0...v1.1.1

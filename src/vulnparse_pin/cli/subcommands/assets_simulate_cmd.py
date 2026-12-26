@@ -20,6 +20,11 @@ from vulnparse_pin.cli.subcommands.shared import (
 from vulnparse_pin.core.assets_context import AssetContextMatcher
 from vulnparse_pin.storage.db import VppDatabase, _check_no_symlinks_or_loops
 from vulnparse_pin.storage.repositories import list_runs
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
+
+
+def _st(value: Any, *, multiline: bool = False) -> str:
+    return sanitize_terminal_text(value, multiline=multiline)
 
 
 def _validate_cli_path(raw: Any, flag_name: str, *, required: bool = True) -> Optional[str]:
@@ -147,7 +152,7 @@ def run_assets_command(args: Any) -> int:
                 )
             else:
                 print(
-                    f"[OK] Compiled {len(out_doc.get('rules') or [])} asset rule(s) -> {written}"
+                    f"[OK] Compiled {len(out_doc.get('rules') or [])} asset rule(s) -> {_st(written)}"
                     + (
                         f" (merge: +{merge_stats['added']} added, ~{merge_stats['updated']} updated)"
                         if merge_stats
@@ -204,12 +209,12 @@ def run_assets_command(args: Any) -> int:
             md_text = render_assets_audit_markdown(audit)
             written_md = write_text_fn(pfh, Path(out_md_arg), md_text, label="Assets Audit Markdown")
             if not json_output:
-                print(f"[OK] Wrote assets audit report: {written_md}")
+                print(f"[OK] Wrote assets audit report: {_st(written_md)}")
 
         if json_output:
             print(json.dumps(audit, indent=2, allow_nan=False))
         else:
-            print(f"VPP Assets Audit ({audit['run_id']}):")
+            print(f"VPP Assets Audit ({_st(audit['run_id'])}):")
             print(
                 f"  Assets: {audit['total_assets']} total | {audit['matched_assets']} matched | "
                 f"{audit['shadow_assets_count']} unmatched shadow ({audit['coverage_pct']:.1f}% coverage)"
@@ -220,11 +225,14 @@ def run_assets_command(args: Any) -> int:
             )
             for sa in audit.get("shadow_assets", [])[:10]:
                 print(
-                    f"    [SHADOW] {sa.get('label') or sa.get('asset_id')} "
+                    f"    [SHADOW] {_st(sa.get('label') or sa.get('asset_id'))} "
                     f"(findings={sa.get('finding_count', 0)}, kev={sa.get('kev_count', 0)})"
                 )
             for sr in audit.get("stale_rules", [])[:10]:
-                print(f"    [STALE RULE] {sr.get('rule_id')} (owner={sr.get('owner') or 'unassigned'})")
+                print(
+                    f"    [STALE RULE] {_st(sr.get('rule_id'))} "
+                    f"(owner={_st(sr.get('owner') or 'unassigned')})"
+                )
 
         fail_on = str(getattr(args, "fail_on", "none") or "none").strip().lower()
         if fail_on == "shadow" and int(audit.get("shadow_assets_count") or 0) > 0:
@@ -294,7 +302,9 @@ def run_assets_command(args: Any) -> int:
                     )
                 )
             else:
-                print(f"[OK] Bootstrapped {len(out_doc.get('rules') or [])} reviewable asset stub(s) -> {written}")
+                print(
+                    f"[OK] Bootstrapped {len(out_doc.get('rules') or [])} reviewable asset stub(s) -> {_st(written)}"
+                )
             return 0
 
         if json_output:
@@ -412,11 +422,11 @@ def run_simulate_command(args: Any) -> int:
                 written_json = out_json
         if not getattr(args, "json_output", False):
             if written_html is not None:
-                print(f"[OK] Exported simulator-html: {written_html}")
+                print(f"[OK] Exported simulator-html: {_st(written_html)}")
             if written_md is not None:
-                print(f"[OK] Exported simulation Markdown: {written_md}")
+                print(f"[OK] Exported simulation Markdown: {_st(written_md)}")
             if written_json is not None:
-                print(f"[OK] Exported simulation JSON: {written_json}")
+                print(f"[OK] Exported simulation JSON: {_st(written_json)}")
 
     if getattr(args, "json_output", False):
         print(json.dumps(sim, indent=2, sort_keys=True, allow_nan=False))
@@ -426,7 +436,7 @@ def run_simulate_command(args: Any) -> int:
     after = sim.get("after") or {}
     delta = sim.get("delta") or {}
     selected = sim.get("selected_actions") or []
-    print(f"VPP Counterfactual Remediation Simulation ({sim['run_id']}):")
+    print(f"VPP Counterfactual Remediation Simulation ({_st(sim['run_id'])}):")
     print(f"  Selected Actions : {len(selected)}")
     print(
         f"  Operational Risk : {before.get('total_operational_risk', 0.0):.2f} -> "
@@ -445,14 +455,18 @@ def run_simulate_command(args: Any) -> int:
     )
     if sim.get("goal_summary"):
         gs = sim["goal_summary"]
-        print(f"  Goal             : {gs.get('goal')} (met={gs.get('goal_met')}, selected={gs.get('selected_count')})")
+        print(
+            f"  Goal             : {_st(gs.get('goal'))} "
+            f"(met={_st(gs.get('goal_met'))}, selected={_st(gs.get('selected_count'))})"
+        )
     for act in selected[:10]:
         print(
-            f"    #{act.get('rank')} [{act.get('action_id')}] ({act.get('action_type')}) "
-            f"{act.get('title')} (-{float(act.get('operational_risk_reduced') or 0.0):.2f} risk, "
+            f"    #{_st(act.get('rank'))} [{_st(act.get('action_id'))}] ({_st(act.get('action_type'))}) "
+            f"{_st(act.get('title'))} (-{float(act.get('operational_risk_reduced') or 0.0):.2f} risk, "
             f"{act.get('finding_count', 0)} findings)"
         )
     unresolved_kevs = sim.get("unresolved_kevs") or []
     if unresolved_kevs:
-        print(f"  [ALERT] Remaining Unresolved KEVs ({len(unresolved_kevs)}): {', '.join(unresolved_kevs[:10])}")
+        safe_kevs = ", ".join(_st(k) for k in unresolved_kevs[:10])
+        print(f"  [ALERT] Remaining Unresolved KEVs ({len(unresolved_kevs)}): {safe_kevs}")
     return 0

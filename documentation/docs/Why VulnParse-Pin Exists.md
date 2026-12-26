@@ -2,7 +2,7 @@
 
 Vulnerability programs rarely fail from lack of data. They fail from lack of usable, defensible prioritization and patch guidance.
 
-VulnParse-Pin (`vpp`) exists to make vulnerability triage, patch planning, and waiver governance deterministic, explainable, and offline-ready in **v2.2.0** (`Apache-2.0`).
+VulnParse-Pin (`vpp`) exists to make vulnerability triage, patch planning, and waiver governance deterministic, explainable, and offline-ready in **v2.2.1** (`Apache-2.0`).
 
 Organizations are inundated with overlapping alerts across infrastructure scanners, container/SAST tools, and DAST probes—making it difficult to answer basic operational questions: *Which few fixes cut the most real-world risk right now? Which deferred waivers just went stale? Which hosts aren't even in our inventory?*
 
@@ -17,7 +17,7 @@ Scanner output is valuable, but raw scan files leave four major gaps between det
 - **Drifting inventories, unverified VEX claims, and silent waiver rot:** Manual `assets.yaml` files fall behind cloud and network changes, unvalidated VEX claims can mask active exploitation, and risk acceptances go stale silently when a CVE enters KEV, EPSS spikes, or exposure changes.
 - **Missing safety rails for AI agents and auditors:** Autonomous coding agents need scoped, workspace-confined proof rather than raw scanner dumps, and auditors or clients expect self-contained evidence—not fragile spreadsheets.
 
-## What VulnParse-Pin v2.2.0 changes
+## What VulnParse-Pin v2.2.1 changes
 
 VulnParse-Pin turns raw multi-scanner and OCSF cloud exports into a persistent 17-table DuckDB workspace (`.vpp.db`) and a verifiable decision stream:
 
@@ -33,7 +33,7 @@ VulnParse-Pin turns raw multi-scanner and OCSF cloud exports into a persistent 1
 - **Deterministic over ad hoc:** stable canonical identities, repeatable DuckDB pass outputs, and signed offline caches.
 - **Secure-by-default over convenience-only:** fail-closed path/symlink checks, read-only-by-default `vpp gui` and `vpp mcp`, `Sec-Fetch-Site`/CSRF/CSP/OCC browser protections, untrusted text framing, and sanitized exports.
 - **Scale-aware over best-case-only:** streaming parsers (including bounded `.gz` OCSF streams) and DuckDB vectorized execution benchmarked up to `1,000,000` multi-scanner findings.
-- **Composable over monolithic:** clean pass contracts and 14 focused CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`).
+- **Composable over monolithic:** clean pass contracts and 16 focused CLI subcommands (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`).
 
 ## Who benefits
 

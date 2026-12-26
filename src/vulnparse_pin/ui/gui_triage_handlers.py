@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tarfile
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
@@ -29,7 +30,10 @@ from vulnparse_pin.cli.subcommands.triage_pack_verify_cmd import (
     _sanitize_path_segment,
 )
 from vulnparse_pin.core.assets_context import (
+    _fn_accepts_kwarg,
+    _norm_path_for_compare,
     assert_fragment_target_not_protected,
+    collect_workspace_config_protected_targets,
     load_cfg_yaml_protected_targets_from_dir,
     safe_unlink_lockfile_if_unheld,
     upsert_decision,
@@ -635,6 +639,7 @@ class GuiTriageHandlersMixin:
         self,
         *,
         cfg_targets: Optional[Tuple[set[Path], set[Path], set[Path]]] = None,
+        include_workspace_decisions: bool = True,
     ) -> Tuple[set[Path], set[Path]]:
         db_res = Path(self.config.db_path).expanduser().resolve(strict=False)
         protected_paths: set[Path] = {
@@ -644,6 +649,7 @@ class GuiTriageHandlersMixin:
             db_res.parent / "decisions.yaml",
             db_res.parent / "assets.yaml",
             db_res.parent / "config.yaml",
+            db_res.parent / "vpp.toml",
             db_res.parent / "scoring.json",
             db_res.parent / "tn_triage.json",
         }
@@ -652,20 +658,36 @@ class GuiTriageHandlersMixin:
             db_res.parent / "decisions.d",
         }
         base_res = self._default_config_dir().resolve(strict=False)
-        for name in ("decisions.yaml", "assets.yaml", "config.yaml", "scoring.json", "tn_triage.json"):
+        for name in ("decisions.yaml", "assets.yaml", "config.yaml", "vpp.toml", "scoring.json", "tn_triage.json"):
             protected_paths.add(base_res / name)
         protected_dirs.add(base_res / "assets.d")
         protected_dirs.add(base_res / "decisions.d")
         for cfg_dir in self._gui_triage_active_cfg_dirs():
-            for name in ("config.yaml", "scoring.json", "tn_triage.json"):
+            for name in ("config.yaml", "vpp.toml", "scoring.json", "tn_triage.json"):
                 protected_paths.add(cfg_dir / name)
+        ws_p_paths, ws_p_dirs, _ = collect_workspace_config_protected_targets(
+            getattr(self.config, "workspace_config", None),
+            getattr(self.config, "workspace_config_path", None),
+            include_output_dir=False,
+            include_decisions=include_workspace_decisions,
+        )
+        protected_paths.update(ws_p_paths)
+        protected_dirs.update(ws_p_dirs)
         for cfg_p in (self.config.assets_path, self.config.decisions_path):
             if cfg_p is not None:
                 c_res = Path(cfg_p).expanduser().resolve(strict=False)
                 protected_paths.add(c_res)
                 st_c = _lstat_or_none_file_path_err(c_res, label="workspace config path")
-                if (st_c is not None and stat.S_ISDIR(st_c.st_mode)) or c_res.name.endswith(".d"):
+                if (
+                    (st_c is not None and stat.S_ISDIR(st_c.st_mode))
+                    or c_res.name.lower().endswith(".d")
+                    or (st_c is None and not c_res.name.lower().endswith((".yaml", ".yml")))
+                ):
                     protected_dirs.add(c_res)
+        if self.config.template_dir is not None:
+            tpl_res = Path(self.config.template_dir).expanduser().resolve(strict=False)
+            protected_paths.add(tpl_res)
+            protected_dirs.add(tpl_res)
         cfg_prot_paths, cfg_prot_dirs, cfg_dec_dirs = (
             cfg_targets if cfg_targets is not None else self._gui_triage_cfg_yaml_protected()
         )
@@ -682,33 +704,67 @@ class GuiTriageHandlersMixin:
         allow_decisions_d: bool = False,
     ) -> None:
         resolved = candidate.expanduser().resolve(strict=False)
+        norm_abs = Path(os.path.normpath(os.path.abspath(str(candidate.expanduser()))))
         cfg_targets = self._gui_triage_cfg_yaml_protected()
         cfg_prot_paths, cfg_prot_dirs, cfg_dec_dirs = cfg_targets
-        protected_paths, protected_dirs = self._gui_triage_protected_sets(cfg_targets=cfg_targets)
-        if resolved in protected_paths:
-            raise FilePathError(f"Refusing protected workspace path for {label}: {candidate.name}")
-        for anc in (resolved, *resolved.parents):
-            anc_low = anc.name.lower()
-            if anc_low == "assets.d":
-                raise FilePathError(
-                    f"Refusing protected workspace directory for {label}: {anc.name}"
-                )
-            if not allow_decisions_d and anc_low == "decisions.d":
-                raise FilePathError(
-                    f"Refusing protected workspace directory for {label}: {anc.name}"
-                )
-        for pdir in protected_dirs:
-            if (
+        protected_paths, protected_dirs = self._gui_triage_protected_sets(
+            cfg_targets=cfg_targets,
+            include_workspace_decisions=not allow_decisions_d,
+        )
+        ws_cfg_obj = getattr(self.config, "workspace_config", None)
+        ws_p_paths, ws_p_dirs, _ = collect_workspace_config_protected_targets(
+            ws_cfg_obj,
+            getattr(self.config, "workspace_config_path", None),
+            include_output_dir=False,
+            include_decisions=not allow_decisions_d,
+        )
+        ws_prot_norm = {_norm_path_for_compare(p) for p in (*ws_p_paths, *ws_p_dirs)}
+
+        def _is_exempt_decisions_d(p: Path) -> bool:
+            return (
                 allow_decisions_d
-                and pdir not in cfg_prot_paths
-                and pdir not in cfg_prot_dirs
-                and (pdir.name.lower() == "decisions.d" or pdir in cfg_dec_dirs)
-            ):
-                continue
-            if resolved == pdir or resolved.is_relative_to(pdir):
-                raise FilePathError(
-                    f"Refusing protected workspace directory for {label}: {candidate.name}"
-                )
+                and _norm_path_for_compare(p) not in ws_prot_norm
+                and p not in cfg_prot_paths
+                and p not in cfg_prot_dirs
+                and (p.name.lower() == "decisions.d" or p in cfg_dec_dirs)
+            )
+
+        norm_protected_paths = {
+            _norm_path_for_compare(p) for p in protected_paths if not _is_exempt_decisions_d(p)
+        }
+        for cand_t in (resolved, norm_abs):
+            for anc in (cand_t, *cand_t.parents):
+                anc_cmp = _norm_path_for_compare(anc)
+                anc_low = anc.name.lower()
+                if anc_cmp in norm_protected_paths or anc_low == "vpp.toml" or anc.suffix.lower() == ".toml":
+                    raise FilePathError(f"Refusing protected workspace path for {label}: {anc.name}")
+                if anc_low == "assets.d":
+                    raise FilePathError(
+                        f"Refusing protected workspace directory for {label}: {anc.name}"
+                    )
+                if not allow_decisions_d and anc_low == "decisions.d":
+                    raise FilePathError(
+                        f"Refusing protected workspace directory for {label}: {anc.name}"
+                    )
+            cand_cmp = _norm_path_for_compare(cand_t)
+            if not allow_decisions_d:
+                for pp_cmp in norm_protected_paths:
+                    if cand_cmp == pp_cmp or cand_cmp.is_relative_to(pp_cmp) or pp_cmp.is_relative_to(cand_cmp):
+                        raise FilePathError(
+                            f"Refusing protected workspace path for {label}: {candidate.name}"
+                        )
+            for pdir in protected_dirs:
+                if _is_exempt_decisions_d(pdir):
+                    continue
+                pdir_cmp = _norm_path_for_compare(pdir)
+                if (
+                    cand_cmp == pdir_cmp
+                    or cand_cmp.is_relative_to(pdir_cmp)
+                    or (not allow_decisions_d and pdir_cmp.is_relative_to(cand_cmp))
+                ):
+                    raise FilePathError(
+                        f"Refusing protected workspace directory for {label}: {candidate.name}"
+                    )
         if not allow_decisions_d:
             self.dispatcher._assert_export_target_not_protected(resolved)
 
@@ -2093,18 +2149,57 @@ class GuiTriageHandlersMixin:
             if val is not None and (not isinstance(val, str) or val.strip()):
                 mcp_args[opt_str] = val.strip() if isinstance(val, str) else val
 
+        anchored_out: Optional[Path] = None
         raw_out_dir = args.get("output_dir")
         if raw_out_dir is not None and (not isinstance(raw_out_dir, str) or raw_out_dir.strip()):
             anchored_out = self._anchor_gui_triage_path(raw_out_dir, field_name="output_dir")
             self._authorize_gui_write_dir(anchored_out, label="triage plan output directory")
+            ws_cfg_plan = getattr(self.config, "workspace_config", None)
+            ws_plan_paths, ws_plan_dirs, _ = collect_workspace_config_protected_targets(
+                ws_cfg_plan,
+                getattr(self.config, "workspace_config_path", None),
+                include_output_dir=False,
+                include_decisions=True,
+            )
+            ws_plan_prots: List[Path] = [*ws_plan_paths, *ws_plan_dirs]
+            out_dir_cands = (
+                _norm_path_for_compare(anchored_out.expanduser().resolve(strict=False)),
+                _norm_path_for_compare(
+                    Path(os.path.normpath(os.path.abspath(str(anchored_out.expanduser()))))
+                ),
+            )
+            for ws_prot in ws_plan_prots:
+                ws_cmp = _norm_path_for_compare(ws_prot)
+                for out_cmp in out_dir_cands:
+                    if ws_cmp == out_cmp or ws_cmp.is_relative_to(out_cmp) or out_cmp.is_relative_to(ws_cmp):
+                        raise FilePathError(
+                            f"Refusing triage plan output directory conflicting with protected workspace path: {ws_prot.name}"
+                        )
+            for plan_child in ("triage_plan.json", "PLAYBOOK.md", "SHA256SUMS", "scripts", "guides"):
+                self._assert_not_protected_triage_target(
+                    anchored_out / plan_child,
+                    label=f"triage plan path '{plan_child}'",
+                    allow_decisions_d=False,
+                )
             mcp_args["output_dir"] = str(anchored_out)
 
         for int_key in ("min_free_mb", "max_artifact_mb", "max_bundle_mb"):
             if args.get(int_key) is not None:
                 mcp_args[int_key] = args.get(int_key)
 
+        def _validate_gui_plan_blob_target(blob_path: Path, blob_label: str) -> None:
+            self._assert_not_protected_triage_target(
+                blob_path,
+                label=blob_label,
+                allow_decisions_d=False,
+            )
+
         with self._exec_lock:
-            tool_res = self.dispatcher._handle_create_triage_plan(mcp_args)
+            create_fn = self.dispatcher._handle_create_triage_plan
+            if anchored_out is not None and _fn_accepts_kwarg(create_fn, "_extra_target_validator"):
+                tool_res = create_fn(mcp_args, _extra_target_validator=_validate_gui_plan_blob_target)
+            else:
+                tool_res = create_fn(mcp_args)
 
         if tool_res.get("isError") is True:
             sc = tool_res.get("structuredContent") or {}
@@ -2191,7 +2286,10 @@ class GuiTriageHandlersMixin:
 
         cfg_targets = self._gui_triage_cfg_yaml_protected()
         cfg_prot_paths, cfg_prot_dirs, cfg_dec_dirs = cfg_targets
-        protected_paths_set, protected_dirs_set = self._gui_triage_protected_sets(cfg_targets=cfg_targets)
+        protected_paths_set, protected_dirs_set = self._gui_triage_protected_sets(
+            cfg_targets=cfg_targets,
+            include_workspace_decisions=False,
+        )
         dec_cfg_res = (
             Path(self.config.decisions_path).expanduser().resolve(strict=False)
             if self.config.decisions_path is not None
@@ -2202,11 +2300,30 @@ class GuiTriageHandlersMixin:
             if self.config.assets_path is not None
             else None
         )
+        tpl_cfg_res = (
+            Path(self.config.template_dir).expanduser().resolve(strict=False)
+            if self.config.template_dir is not None
+            else None
+        )
+
+        ws_cfg_obj = getattr(self.config, "workspace_config", None)
+        ws_cfg_p = getattr(self.config, "workspace_config_path", None)
+        ws_p_paths, ws_p_dirs, _ = collect_workspace_config_protected_targets(
+            ws_cfg_obj,
+            ws_cfg_p,
+            include_output_dir=False,
+            include_monolithic_decisions=True,
+        )
+        ws_prot_norm = {_norm_path_for_compare(p) for p in (*ws_p_paths, *ws_p_dirs)}
 
         def _is_allowed_decisions_overlay_dir(path_obj: Path) -> bool:
+            if _norm_path_for_compare(path_obj) in ws_prot_norm:
+                return False
             if path_obj.name.lower() == "assets.d":
                 return False
             if assets_cfg_res is not None and path_obj == assets_cfg_res:
+                return False
+            if tpl_cfg_res is not None and (path_obj == tpl_cfg_res or path_obj.is_relative_to(tpl_cfg_res)):
                 return False
             if path_obj in cfg_prot_paths or path_obj in cfg_prot_dirs:
                 return False
@@ -2225,9 +2342,15 @@ class GuiTriageHandlersMixin:
         protected_paths: List[Any] = [
             p for p in protected_paths_set if not _is_allowed_decisions_overlay_dir(p)
         ]
+        for ws_pp in ws_p_paths:
+            if ws_pp not in protected_paths:
+                protected_paths.append(ws_pp)
         protected_dirs: List[Any] = [
             d for d in protected_dirs_set if not _is_allowed_decisions_overlay_dir(d)
         ]
+        for ws_pd in ws_p_dirs:
+            if ws_pd not in protected_dirs:
+                protected_dirs.append(ws_pd)
         cand_abs = norm.resolve(strict=False)
         for anc in (cand_abs, *cand_abs.parents):
             if anc.name.lower() == "assets.d":
@@ -2256,6 +2379,18 @@ class GuiTriageHandlersMixin:
         elif norm.name.endswith(".d"):
             is_dir_target = True
 
+        cand_emit_cands = (
+            _norm_path_for_compare(Path(os.path.normpath(os.path.abspath(str(norm))))),
+            _norm_path_for_compare(cand_abs),
+        )
+        for ws_prot in (*ws_p_paths, *ws_p_dirs):
+            wc = _norm_path_for_compare(ws_prot)
+            for ce in cand_emit_cands:
+                if ce == wc or ce.is_relative_to(wc) or wc.is_relative_to(ce):
+                    raise FilePathError(
+                        f"Refusing protected workspace config path for Decision Fragment Target: {norm.name}"
+                    )
+
         assert_fragment_target_not_protected(
             norm,
             label="Decision Fragment Directory" if is_dir_target else "Decision Fragment",
@@ -2263,6 +2398,8 @@ class GuiTriageHandlersMixin:
             protected_dirs=protected_dirs,
             base_dir=base_dir,
             allow_dir_target=is_dir_target,
+            workspace_config=ws_cfg_obj,
+            workspace_config_path=ws_cfg_p,
         )
         return norm, is_dir_target, protected_paths, protected_dirs, base_dir
 
@@ -2363,6 +2500,55 @@ class GuiTriageHandlersMixin:
             if not _is_targz_path(arch_anchored):
                 raise ValueError("'archive_path' must end with '.tar.gz' or '.tgz'.")
             archive_path = self._authorize_gui_write_file(arch_anchored, label="triage evidence archive")
+
+        # Validate ALL packed bundle child filenames & archive path against protected workspace targets
+        # BEFORE creating any directories or writing any bundle files on disk.
+        packed_child_rels: List[str] = [
+            "triage_plan.json",
+            "PLAYBOOK.md",
+            "TRIAGE_REPORT.md",
+            "TRIAGE_REPORT.html",
+            "triage_evidence_manifest.json",
+            "SHA256SUMS",
+            "scripts",
+            "guides",
+            "artifacts",
+        ]
+        for kit_rel in sorted(compile_triage_plan_kit_blobs(plan).keys()):
+            if kit_rel not in packed_child_rels:
+                packed_child_rels.append(kit_rel)
+        for child_rel in packed_child_rels:
+            child_target = out_dir / Path(*child_rel.split("/"))
+            self._assert_not_protected_triage_target(
+                child_target,
+                label=f"triage evidence bundle file '{child_rel}'",
+                allow_decisions_d=False,
+            )
+        if archive_path is not None:
+            self._assert_not_protected_triage_target(
+                archive_path,
+                label="triage evidence archive",
+                allow_decisions_d=False,
+            )
+        ws_cfg_pack = getattr(self.config, "workspace_config", None)
+        ws_pack_paths, ws_pack_dirs, _ = collect_workspace_config_protected_targets(
+            ws_cfg_pack,
+            getattr(self.config, "workspace_config_path", None),
+            include_output_dir=False,
+            include_decisions=True,
+        )
+        ws_pack_all: List[Path] = [*ws_pack_paths, *ws_pack_dirs]
+        out_dir_cands = (
+            _norm_path_for_compare(out_dir.expanduser().resolve(strict=False)),
+            _norm_path_for_compare(Path(os.path.normpath(os.path.abspath(str(out_dir.expanduser()))))),
+        )
+        for ws_prot in ws_pack_all:
+            ws_cmp = _norm_path_for_compare(ws_prot)
+            for out_cmp in out_dir_cands:
+                if ws_cmp == out_cmp or ws_cmp.is_relative_to(out_cmp) or out_cmp.is_relative_to(ws_cmp):
+                    raise FilePathError(
+                        f"Refusing triage evidence output directory conflicting with protected workspace path: {ws_prot.name}"
+                    )
 
         with self._exec_lock:
             # Pre-validate run_id & immutability via RO DB BEFORE touching output_dir or archive_path on disk
@@ -2547,6 +2733,8 @@ class GuiTriageHandlersMixin:
                                 protected_dirs=prot_dirs,
                                 base_dir=base_dir,
                                 allow_dir_target=False,
+                                workspace_config=getattr(self.config, "workspace_config", None),
+                                workspace_config_path=self.config.workspace_config_path,
                             )
                             st_cf = _lstat_or_none_file_path_err(cand_frag, label="decision fragment")
                             if st_cf is not None:
@@ -2578,6 +2766,21 @@ class GuiTriageHandlersMixin:
                         auth_frag_dir = self.pfh.ensure_readable_dir(
                             emit_norm, label="Decision Fragment Directory", log=False
                         )
+                        gui_ws_cfg_obj = getattr(self.config, "workspace_config", None)
+                        gui_emit_prot_candidates: Dict[str, Any] = {
+                            "protected_paths": prot_paths,
+                            "protected_dirs": prot_dirs,
+                            "db_path": self.config.db_path,
+                            "workspace_root": self.config.workspace_root,
+                            "assets_path": self.config.assets_path or getattr(gui_ws_cfg_obj, "assets", None),
+                            "workspace_config": gui_ws_cfg_obj,
+                            "workspace_config_path": self.config.workspace_config_path,
+                        }
+                        write_frag_extra_gui = {
+                            k: v
+                            for k, v in gui_emit_prot_candidates.items()
+                            if _fn_accepts_kwarg(write_decision_fragment, k)
+                        }
                         for entry in entries:
                             pred_frag = Path(auth_frag_dir) / f"{validate_safe_fragment_id(entry['id'])}.yaml"
                             if pred_frag not in frag_written_paths:
@@ -2588,24 +2791,54 @@ class GuiTriageHandlersMixin:
                                 fragment_dir=auth_frag_dir,
                                 pfh=self.pfh,
                                 overwrite=True,
+                                **write_frag_extra_gui,
                             )
                             wp = Path(wpath)
                             if wp not in frag_written_paths:
                                 frag_written_paths.append(wp)
                             emitted_fragments.append(str(wp))
                     else:
+                        gui_ws_cfg_obj = getattr(self.config, "workspace_config", None)
+                        gui_emit_prot_candidates = {
+                            "protected_paths": prot_paths,
+                            "protected_dirs": prot_dirs,
+                            "db_path": self.config.db_path,
+                            "workspace_root": self.config.workspace_root,
+                            "assets_path": self.config.assets_path or getattr(gui_ws_cfg_obj, "assets", None),
+                            "workspace_config": gui_ws_cfg_obj,
+                            "workspace_config_path": self.config.workspace_config_path,
+                        }
                         auth_frag_file = self.pfh.ensure_writable_file(
                             emit_norm, label="Decision Fragment", create_parents=True, overwrite=True, log=False
                         )
                         frag_written_paths.append(Path(auth_frag_file))
                         if len(entries) == 1:
+                            write_frag_extra_gui = {
+                                k: v
+                                for k, v in gui_emit_prot_candidates.items()
+                                if _fn_accepts_kwarg(write_decision_fragment, k)
+                            }
                             wpath, _, _ = write_decision_fragment(
-                                auth_frag_file, entries[0], pfh=self.pfh, overwrite=True
+                                auth_frag_file,
+                                entries[0],
+                                pfh=self.pfh,
+                                overwrite=True,
+                                **write_frag_extra_gui,
                             )
                             emitted_fragments.append(str(wpath))
                         else:
+                            upsert_extra_gui = {
+                                k: v
+                                for k, v in gui_emit_prot_candidates.items()
+                                if _fn_accepts_kwarg(upsert_decision, k)
+                            }
                             for entry in entries:
-                                upsert_decision(auth_frag_file, entry, pfh=self.pfh)
+                                upsert_decision(
+                                    auth_frag_file,
+                                    entry,
+                                    pfh=self.pfh,
+                                    **upsert_extra_gui,
+                                )
                             emitted_fragments.append(str(auth_frag_file))
 
                 ledger_events_appended = self._record_gui_triage_evidence_to_db(

@@ -9,16 +9,34 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 from uuid import uuid4
 
 from vulnparse_pin import __version__
+from vulnparse_pin.cli.errors import VppError
 from vulnparse_pin.core.assets_context import AssetContextMatcher
 from vulnparse_pin.core.diff_engine import DiffEngine
 from vulnparse_pin.mcp.handlers import _tools_attr
 from vulnparse_pin.mcp.handlers.common import _ALLOWED_PROFILES, _tool_result
+from vulnparse_pin.mcp.handlers.path_redaction import sanitize_mcp_diff_payload
 from vulnparse_pin.storage.repositories import delete_run, ensure_run, get_run_summary_counts
-from vulnparse_pin.utils.prompt_sanitization import frame_untrusted_payload
+from vulnparse_pin.utils.prompt_sanitization import frame_untrusted_payload, sanitize_untrusted_text
+
+
+def _sanitize_scan_error_message(raw_message: str, input_paths: Sequence[Path]) -> str:
+    """Sanitize scanner-derived validation/ingestion error causes for MCP responses."""
+    msg = str(raw_message or "").strip()
+    for p in input_paths:
+        p_str = str(p)
+        if p_str and p_str in msg:
+            msg = msg.replace(p_str, p.name)
+    sanitized, _ = sanitize_untrusted_text(
+        msg,
+        max_chars=2048,
+        escape_markdown_fences=True,
+    )
+    sanitized = " ".join(sanitized.splitlines()).strip()
+    return sanitized or "Input validation failed."
 
 
 class McpScanHandlersMixin:
@@ -191,12 +209,26 @@ class McpScanHandlersMixin:
                 )
                 _flush_ledger_to_db(db, run_id, v2_ctx)
                 if baseline_id:
+                    hint_fn = getattr(self, "_mcp_diff_db_hint", None)
+                    mcp_db_hint = hint_fn() if callable(hint_fn) else None
                     diff_report = diff_engine_cls(db, decisions_registry=decisions_reg).compare(
-                        baseline_id, run_id, persist=True
+                        baseline_id,
+                        run_id,
+                        persist=True,
+                        db_path_hint=mcp_db_hint,
                     )
-                    diff_dict = diff_report.to_dict()
+                    diff_dict = sanitize_mcp_diff_payload(diff_report.to_dict())
                 summary = get_summary_fn(db, run_id)
-            except Exception:
+            except VppError as exc:
+                try:
+                    delete_run_fn(db, run_id)
+                except Exception:
+                    pass
+                raw_msg = exc.message if getattr(exc, "message", None) else str(exc)
+                clean_msg = _sanitize_scan_error_message(raw_msg, input_paths)
+                code = exc.exit_code if isinstance(exc.exit_code, int) and exc.exit_code != 0 else 1
+                raise VppError(clean_msg, exit_code=code) from exc
+            except BaseException:
                 try:
                     delete_run_fn(db, run_id)
                 except Exception:

@@ -1,19 +1,21 @@
 # Configs
 
-This page is the technical reference for VulnParse-Pin v2.2.0 configuration files, workspace context YAML (`assets.yaml`/`assets.d/` and `decisions.yaml`/`decisions.d/`), environment variables, and CLI policy overrides.
+This page is the technical reference for VulnParse-Pin v2.2.1 configuration files, workspace context YAML (`assets.yaml`/`assets.d/` and `decisions.yaml`/`decisions.d/`), environment variables, and CLI policy overrides.
 
 ## Configuration Surfaces
 
-VulnParse-Pin separates **engine policy** (user/system defaults) from **engagement context** (per-workspace inventory & triage decisions):
+VulnParse-Pin separates **engine policy** (user/system defaults), **workspace operational defaults** (`vpp.toml`), and **engagement context** (per-workspace inventory & triage decisions):
 
 1. **Engine policy files** (`src/vulnparse_pin/resources/` provisioned into `paths.config_dir`):
    - `config.yaml` (`version: v2`) — runtime profile, `signal_reliability`, `triage`, `feed_cache`, `enrichment`, `nmap_ctx`, `summary`, `webhook`, `ml`
    - `scoring.json` (`version: v2`) — EPSS v5 breakpoints, Track A/B evidence points, risk bands, multi-CVE decay
    - `tn_triage.json` (`meta.version: "1"`) — `topn` decay/limits, `inference` predicates, and `aci` token rules
-2. **Workspace context configs** (supplied via `--assets` and `--decisions` as single YAML files or GitOps overlay directories):
+2. **Workspace operational defaults** (`vpp.toml`, generated/checked via `vpp init` and inspected via `vpp config show`):
+   - Zero-dependency Python 3.11+ `tomllib` config storing strictly non-privileged, workspace-contained project defaults (`version = 1`).
+3. **Workspace context configs** (supplied via `--assets` and `--decisions` as single YAML files or GitOps overlay directories):
    - `assets.yaml` or `assets.d/` (`src/vulnparse_pin/core/schemas/assets.schema.json`) — inventory matching rules (`aliases`, `cidrs`, `hostnames`, `uris`, `images`, `repos`), `criticality`, `internet_facing`, `owner`, `env`, `tags`, and optional inline `decisions`
    - `decisions.yaml` or `decisions.d/` (`src/vulnparse_pin/core/schemas/decisions.schema.json`) — audit-defensible `deferred`, `accepted`, and `mitigated` entries with expiration and assumption predicates (`vpp defer`)
-3. **Runtime controls:** CLI flags (`src/vulnparse_pin/cli/args.py`) and integrity/token environment variables.
+4. **Runtime controls:** CLI flags (`src/vulnparse_pin/cli/args.py`) and integrity/token environment variables.
 
 > [!NOTE]
 > `ConfigValidator` accepts legacy `version: v1` `config.yaml` and `scoring.json` files and auto-projects them to `v2` defaults with a warning.
@@ -24,6 +26,65 @@ Path layout is resolved by `AppPaths.resolve()` (`src/vulnparse_pin/core/apppath
 
 - **System mode (default):** OS-native app data directory via `platformdirs.user_data_dir("VulnParse-Pin")`.
 - **Portable mode (`--portable` / `-P` or `VULNPARSE_PIN_PORTABLE=1`):** Project-local `./data/` tree for config, cache, logs, and outputs.
+
+## `vpp.toml` Workspace Configuration (`version = 1`)
+
+Implemented in `src/vulnparse_pin/core/workspace_config.py` using Python 3.11+ stdlib `tomllib` (zero new runtime dependencies). Use `vpp init` to scaffold a workspace `vpp.toml` and starter overlays, `vpp init --check` to validate read-only, and `vpp config show [--json]` to inspect effective values and per-setting provenance.
+
+### Discovery, Flags & Precedence
+
+- **Discovery:** Starting from the current working directory, `discover_workspace_config()` walks upward up to `MAX_DISCOVERY_DEPTH = 64` directories looking for `vpp.toml`, stopping immediately after checking any directory containing `.git` (preventing traversal into parent directories above a repository root) or reaching the filesystem root.
+- **Override flags:** Pass `--config <PATH>` (before or after the subcommand) to load an explicit `vpp.toml`, or `--no-config` to disable discovery entirely. Combining `--config` and `--no-config` fails closed (`VPP_CONFIG_CONFLICT`, exit `2`).
+- **Precedence (`CLI > vpp.toml > default`):**
+
+| Priority | Source | Notes |
+| --- | --- | --- |
+| `1` *(highest)* | Explicit CLI flag | Overrides `vpp.toml` and built-in defaults (including `--no-offline` overriding `offline = true`) |
+| `2` | `vpp.toml` | Applied only to matching subcommands and non-privileged operational keys |
+| `3` *(lowest)* | Built-in default | Used when neither CLI flag nor `vpp.toml` sets the key |
+
+### Allowed Keys (Closed 12-Key Allowlist)
+
+Unknown top-level keys or tables fail closed with `VPP_CONFIG_UNKNOWN_KEY`.
+
+| Key | Type / Allowed Values | Applied To / Behavior |
+| --- | --- | --- |
+| `version` | Integer `1` (strict; booleans rejected) | Schema version (defaults to `1` if omitted) |
+| `db` | Relative file path | `scan`, `diff`, `export`, `ui`, `gui`, `ml`, `mcp`, `assets`, `simulate`, `triage plan`; conditional on `triage pack` (only when `--plan` is a `trg_v1_<16hex>` ID and DB exists) and `defer` (skipped for fragment exports or missing DB) |
+| `assets` | Relative file or `assets.d/` path | `scan`, `diff`, `ui`, `gui`, `export`, `mcp`, `assets` |
+| `decisions` | Relative file or `decisions.d/` path | `scan`, `diff`, `ui`, `gui`, `export`, `mcp`; `defer` (skipped when `--output-fragment` or `--fragment-dir` is set) |
+| `vex` | Relative path list (up to `MAX_VEX_ENTRIES = 64`) | `scan` |
+| `profile` | `"default"` \| `"bod-26-04"` | `scan`, `diff` |
+| `ml_mode` | `"off"` \| `"shadow"` \| `"active"` | `scan`, `triage plan` |
+| `offline` | Boolean (`true` \| `false`) | `scan`, `diff`, `export`, `intel` (overridden by `--offline` / `--no-offline`) |
+| `intel_cache_dir` | Relative directory path | Cache directory override forwarded to `AppPaths.resolve()` when supported (e.g., `intel status`) |
+| `output_dir` | Relative directory path | `ui` default export dir; `export` writes `<output_dir>/<canonical_filename>` when `-o` is omitted (`-o -` forces stdout for text/HTML/JSON-text formats); `triage plan` nests `<output_dir>/vpp_triage_plan_<safe_run_id>` and `triage pack` nests `<output_dir>/vpp_triage_evidence_<safe_triage_id>` when `--output-dir` is omitted |
+| `default_export_format` | One of 11 `vpp export --format` choices | `export` when `--format` is omitted |
+| `gui_port` | Integer `0..65535` (booleans rejected) | `gui` when `--port` is omitted and bind host is loopback |
+
+### Rejected Privileged Keys (`VPP_CONFIG_PRIVILEGED_KEY`)
+
+`_scan_forbidden_keys_recursive()` rejects privileged or safety-relaxing keys anywhere in `vpp.toml` (top-level or nested tables): `allow_write`, `mcp_scopes`, `allow_large`, `trusted_proxy_cidrs`, `host`, `gui_host`, `mcp_host`, `bind_host`, `allowed_hosts`, `allowed_host`, `auth_token`, `auth_token_env`, `vulncheck_token_env`, `bearer_token`, `api_key`, `webhook_url`, `webhook_endpoint`, `webhook_secret`, `webhook_signing_key`, `webhook_hmac_key`, `handoff_hmac_env`, `triage_hmac_env`, `require_hmac`, `no_csv_sanitize`, `confirm_unsafe_csv`, `allow_symlinks_read`, `forbid_symlinks_read`, `forbid_symlinks_write`, `enforce_root_read`, `enforce_root_write`, `file_mode`, `dir_mode`, `portable`, `allow_degraded_input`, `allow_regen`, `vex_override`, `skip_vex_conflict`, `disable_vex_override`, `parser_override`, `disable_xxe`, `allow_dtd`, and `allow_entities`. Pass these explicitly via CLI flags or environment variables.
+
+### Hardening & Validation Guards
+
+- **File & directory integrity:** Opened via `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` parent pinning; enforces `st_nlink == 1` (rejects hardlinks), rejects symlinks/loops, non-regular files, and POSIX world-writable (`S_IWOTH`) files or parents, checks TOCTOU stability, and caps size at `MAX_WORKSPACE_CONFIG_BYTES = 1 MiB` and TOML nesting depth at `MAX_TOML_SCAN_DEPTH = 64`.
+- **Containment:** All path values must be clean relative paths inside the workspace root—rejecting `~`, absolute/drive-qualified paths (`C:foo`), `..` traversal, `.`, VCS metadata (`.git`, `.hg`, `.svn`), `.toml` path segments, and control/BiDi/NUL characters (`VPP_CONFIG_PATH_ESCAPE`, `VPP_CONFIG_INVALID_PATH`).
+- **Pairwise collision checks:** Rejects exact or ancestor/descendant overlaps across `vpp.toml`, `db`, `db.wal`, `db.tmp`, `assets`, `decisions`, `output_dir`, `intel_cache_dir`, and `vex[]` (`VPP_CONFIG_PATH_COLLISION`).
+- **Protected-target write checks:** `assert_workspace_output_target_not_protected()` prevents export, fragment, and triage outputs from overwriting or overlapping `vpp.toml`, `--config`, `.vpp.db` (+ `.wal`/`.tmp`), assets, decisions, VEX inputs, `intel_cache_dir`, or engine configs.
+
+### `vpp init` Personas & `vpp config show`
+
+`vpp init` supports four persona presets (`sysadmin`, `msp`, `devsecops`, `fceb`)—all defaulting to `assets.d/`, `decisions.d/`, `ml_mode = "shadow"`, `offline = false`, `output_dir = "reports"`, and `gui_port = 8787`:
+
+| Persona | `profile` | `default_export_format` |
+| --- | --- | --- |
+| `sysadmin` | `"default"` | `"dossier-html"` |
+| `msp` | `"default"` | `"roadmap-html"` |
+| `devsecops` | `"default"` | `"remediation-md"` |
+| `fceb` | `"bod-26-04"` | `"dossier-html"` |
+
+Validate any workspace configuration read-only with `vpp init --check` (checks `vpp.toml`, DuckDB/sidecar symlink safety, and existing `assets`/`decisions` paths) and inspect effective settings + provenance with `vpp config show [--json]`.
 
 ## `config.yaml` Reference (`version: v2`)
 
@@ -143,6 +204,7 @@ Passed via `vpp scan --decisions <PATH>`, `vpp diff --decisions <PATH>`, `vpp ex
 | `VP_GHSA_TK` / `GITHUB_TOKEN` | GitHub PAT for online GHSA advisory prefetch |
 | `VP_WEBHOOK_HMAC_KEY` | Default HMAC-SHA256 signing key for webhook deliveries (`signing_key_env`) |
 | `VP_HANDOFF_HMAC_KEY` | Default HMAC-SHA256 signing/verification key for `RemediationHandoff@1.0` payloads (`--handoff-hmac-env`) |
+| `VP_TRIAGE_HMAC_KEY` | Default HMAC-SHA256 signing/verification key for BOD 26-04 `TriageEvidenceManifest@1.0` bundles (`--triage-hmac-env`; required when `--require-hmac` is set) |
 | `VULNCHECK_API_TOKEN` | Default API token for online VulnCheck KEV++ sync (`--vulncheck-token-env`) |
 | `VP_MODEL_HMAC_KEY` | Optional HMAC-SHA256 signing/verification key for ML model `.sig.json` manifests |
 | `VPP_DUCKDB_MEMORY_LIMIT` | Optional DuckDB memory limit applied on `.vpp.db` connections (e.g. `512MB`, `4GiB`, `12GB`) |

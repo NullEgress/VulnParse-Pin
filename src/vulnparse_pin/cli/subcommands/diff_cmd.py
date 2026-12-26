@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import errno
 import json
 import os
 from pathlib import Path
 import stat
-from typing import Any, List, Optional, Set
+from typing import Any, List, Optional, Sequence, Set
 
 import duckdb
 from jinja2 import TemplateError
@@ -39,11 +40,25 @@ from vulnparse_pin.cli.subcommands.source_loader import _collect_run_cves_and_pu
 from vulnparse_pin.cli.subcommands.source_validation import _prevalidate_duckdb_source_args
 from vulnparse_pin.core.apppaths import AppPaths
 from vulnparse_pin.core.assets_context import merge_decisions_registries
+from vulnparse_pin.core.diagnostics import diag_unverified_asset_missing
 from vulnparse_pin.core.diff_engine import DiffEngine, evaluate_fail_gate
 from vulnparse_pin.io.pfhandler import FilePathError, FilePermissionError
-from vulnparse_pin.storage.db import VppDatabase
+from vulnparse_pin.storage.db import VppDatabase, _check_no_symlinks_or_loops
 from vulnparse_pin.storage.repositories import ensure_run
 from vulnparse_pin.utils.prompt_sanitization import sanitize_untrusted_text
+
+
+def _sanitize_diff_terminal_text(
+    value: Any,
+    *,
+    max_chars: Optional[int] = None,
+    multiline: bool = False,
+) -> str:
+    if value is None:
+        return ""
+    from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
+
+    return sanitize_terminal_text(value, max_chars=max_chars, multiline=multiline)
 
 
 def _validate_cli_path(raw: Any, flag_name: str, *, required: bool = True) -> Optional[str]:
@@ -104,7 +119,14 @@ def run_diff_command(args: Any) -> int:
     is_file_pair_pre = _pre_exists_as_file_or_symlink(base_pre) and _pre_exists_as_file_or_symlink(target_pre)
 
     if not bool(getattr(args, "debug_path_policy", False)):
-        pre_paths = app_paths_cls.resolve(portable=getattr(args, "portable", None))
+        cache_override = getattr(args, "intel_cache_dir", None)
+        if cache_override is not None:
+            pre_paths = app_paths_cls.resolve(
+                portable=getattr(args, "portable", None),
+                cache_dir_override=cache_override,
+            )
+        else:
+            pre_paths = app_paths_cls.resolve(portable=getattr(args, "portable", None))
         allow_stale_sig = bool(getattr(args, "allow_regen", False)) or bool(
             getattr(args, "refresh_cache", False)
         )
@@ -143,16 +165,99 @@ def run_diff_command(args: Any) -> int:
     pfh = runtime.pfh
 
     if re_enrich:
+        fc = runtime.feed_cache
         for feed_key in ("kev", "epss", "exploit_db"):
-            data_path, _, _ = runtime.feed_cache.resolve(feed_key)
-            if os.path.lexists(str(data_path)):
+            data_path, sha_path, meta_path = fc.resolve(feed_key)
+            try:
+                _check_no_symlinks_or_loops(data_path.parent, label=f"{feed_key} Feed Cache Directory")
+            except ValueError as exc:
+                raise VppError(
+                    f"Threat-intel feed cache integrity check failed for '{feed_key}': {exc}",
+                    exit_code=1,
+                ) from exc
+
+            try:
+                st_data: Optional[os.stat_result] = os.lstat(data_path)
+            except (FileNotFoundError, NotADirectoryError):
+                st_data = None
+            except OSError as exc:
+                raise VppError(
+                    f"Threat-intel feed cache integrity check failed for '{feed_key}': {exc}",
+                    exit_code=1,
+                ) from exc
+
+            if st_data is not None:
                 try:
-                    runtime.feed_cache.ensure_feed_checksum(feed_key, allow_regen=False)
+                    if hasattr(fc, "verify_feed_checksum_ro") and callable(fc.verify_feed_checksum_ro):
+                        fc.verify_feed_checksum_ro(feed_key)
+                    else:
+                        fc.ensure_feed_checksum(feed_key, allow_regen=False)
                 except Exception as exc:
                     raise VppError(
                         f"Threat-intel feed cache integrity check failed for '{feed_key}': {exc}",
                         exit_code=1,
                     ) from exc
+            else:
+                if hasattr(fc, "verify_orphan_sidecars_ro") and callable(fc.verify_orphan_sidecars_ro):
+                    try:
+                        fc.verify_orphan_sidecars_ro(feed_key)
+                    except Exception as exc:
+                        raise VppError(
+                            f"Threat-intel feed cache integrity check failed for '{feed_key}': {exc}",
+                            exit_code=1,
+                        ) from exc
+                else:
+                    raw_sidecars = [
+                        sha_path if sha_path is not None else Path(f"{data_path}.sha256"),
+                        meta_path if meta_path is not None else Path(f"{data_path}.meta.json"),
+                        Path(f"{data_path}.meta"),
+                        Path(f"{data_path}.integrity.json"),
+                    ]
+                    seen_sc: Set[str] = set()
+                    for sc in raw_sidecars:
+                        s_raw = str(sc)
+                        if s_raw in seen_sc:
+                            continue
+                        seen_sc.add(s_raw)
+                        try:
+                            st_sc = os.lstat(sc)
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                        except OSError as exc:
+                            raise VppError(
+                                f"Threat-intel feed cache integrity check failed for '{feed_key}': {exc}",
+                                exit_code=1,
+                            ) from exc
+                        try:
+                            _check_no_symlinks_or_loops(sc, label=f"{feed_key} Orphan Feed Sidecar")
+                        except ValueError as exc:
+                            raise VppError(
+                                f"Threat-intel feed cache integrity check failed for '{feed_key}': {exc}",
+                                exit_code=1,
+                            ) from exc
+                        if stat.S_ISLNK(st_sc.st_mode):
+                            raise VppError(
+                                f"Threat-intel feed cache integrity check failed for '{feed_key}': "
+                                f"orphan sidecar '{sc.name}' is a symlink",
+                                exit_code=1,
+                            )
+                        if not stat.S_ISREG(st_sc.st_mode):
+                            raise VppError(
+                                f"Threat-intel feed cache integrity check failed for '{feed_key}': "
+                                f"orphan sidecar '{sc.name}' is non-regular",
+                                exit_code=1,
+                            )
+                        if os.name == "posix" and bool(st_sc.st_mode & stat.S_IWOTH):
+                            raise VppError(
+                                f"Threat-intel feed cache integrity check failed for '{feed_key}': "
+                                f"orphan sidecar '{sc.name}' is world-writable",
+                                exit_code=1,
+                            )
+                        raise VppError(
+                            f"Threat-intel feed cache integrity check failed for '{feed_key}': "
+                            f"unexpected orphan sidecar '{sc.name}'",
+                            exit_code=1,
+                        )
 
     raw_base_arg = getattr(args, "base", None)
     if raw_base_arg is None:
@@ -223,6 +328,12 @@ def run_diff_command(args: Any) -> int:
             exit_code=2,
         )
 
+    db_path: Optional[Path] = None
+    raw_args_db = getattr(args, "db", None)
+    raw_args_db_str = str(raw_args_db).strip() if raw_args_db is not None else ""
+    cli_db_hint: Optional[str] = (
+        raw_args_db_str if (raw_args_db_str and raw_args_db_str != ":memory:") else None
+    )
     if is_file_pair:
         prevalidate_src_fn(ctx, args, runtime)
         eff_bundle, eff_ml_mode = apply_ml_fn(runtime.config_bundle, args)
@@ -273,6 +384,7 @@ def run_diff_command(args: Any) -> int:
                     handoff_hmac_key=handoff_signing_val,
                     auto_verify_recorded_handoffs=(not bool(verify_handoffs)),
                     pfh=pfh,
+                    db_path_hint=cli_db_hint,
                 )
             except (ValueError, FilePathError, FilePermissionError, OSError, duckdb.Error) as exc:
                 raise VppError(str(exc), exit_code=1) from exc
@@ -308,12 +420,15 @@ def run_diff_command(args: Any) -> int:
                     handoff_hmac_key=handoff_signing_val,
                     auto_verify_recorded_handoffs=(not bool(verify_handoffs)),
                     pfh=pfh,
+                    db_path_hint=cli_db_hint or str(db_path),
                 )
             except (ValueError, FilePathError, FilePermissionError, OSError, duckdb.Error) as exc:
                 raise VppError(str(exc), exit_code=1) from exc
 
     sm = report.summary
-    print(f"VPP Diff: {report.base_run_id} -> {report.target_run_id}")
+    safe_base_run = _sanitize_diff_terminal_text(report.base_run_id, max_chars=256)
+    safe_target_run = _sanitize_diff_terminal_text(report.target_run_id, max_chars=256)
+    print(f"VPP Diff: {safe_base_run} -> {safe_target_run}")
     print(f"  Newly Introduced High Risk : {sm.newly_introduced_high_risk} (all new: {sm.newly_introduced_all})")
     print(f"  Threat Intel Escalated     : {sm.threat_intel_escalated}")
     print(
@@ -334,16 +449,41 @@ def run_diff_command(args: Any) -> int:
             f"(closed={sm.handoffs_closed}, unverified={sm.handoffs_unverified})"
         )
         for hv in report.handoff_verifications:
-            clean_source, _ = sanitize_fn(hv.source, max_chars=200)
-            clean_summary, _ = sanitize_fn(hv.summary, max_chars=300)
-            triage_status = getattr(hv, "forensic_triage_status", "NOT_REQUIRED")
+            raw_source, _ = sanitize_fn(hv.source, max_chars=200)
+            raw_summary, _ = sanitize_fn(hv.summary, max_chars=300)
+            clean_source = _sanitize_diff_terminal_text(raw_source, max_chars=200)
+            clean_summary = _sanitize_diff_terminal_text(raw_summary, max_chars=300)
+            safe_status = _sanitize_diff_terminal_text(hv.status, max_chars=64)
+            safe_handoff_id = _sanitize_diff_terminal_text(hv.handoff_id, max_chars=256)
+            triage_status = _sanitize_diff_terminal_text(
+                getattr(hv, "forensic_triage_status", "NOT_REQUIRED"),
+                max_chars=64,
+            )
             print(
-                f"    - [{hv.status}] {hv.handoff_id} ({clean_source}): "
+                f"    - [{safe_status}] {safe_handoff_id} ({clean_source}): "
                 f"closed={len(hv.closed_finding_ids)}/{hv.expected_findings_count}, "
                 f"remaining={len(hv.remaining_finding_ids)}, "
                 f"new_p1_or_kev={len(hv.new_p1_or_kev_finding_ids)}, "
                 f"forensic_triage={triage_status} — {clean_summary}"
             )
+            if hv.status == "UNVERIFIED_ASSET_MISSING":
+                raw_diag = getattr(hv, "diagnostic", None)
+                missing_assets: Sequence[str] = ()
+                if isinstance(raw_diag, dict):
+                    raw_details = raw_diag.get("details")
+                    if isinstance(raw_details, dict) and isinstance(raw_details.get("missing_assets"), list):
+                        missing_assets = [str(a) for a in raw_details["missing_assets"]]
+                db_display = (
+                    cli_db_hint
+                    or (str(db_path) if db_path is not None else ".vpp.db")
+                )
+                guidance_plain = diag_unverified_asset_missing(
+                    hv.handoff_id,
+                    missing_assets,
+                    db_path=db_display,
+                ).format_plain()
+                for g_line in guidance_plain.splitlines():
+                    print(f"      {_sanitize_diff_terminal_text(g_line, max_chars=512)}")
         if fail_on_norm == "triage-unverified" or getattr(sm, "unverified_3day_triage_count", 0) > 0:
             print(
                 f"  Unverified 3-Day Triage    : {int(getattr(sm, 'unverified_3day_triage_count', 0) or 0)}"

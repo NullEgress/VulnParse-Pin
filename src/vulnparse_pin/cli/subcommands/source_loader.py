@@ -4,9 +4,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import gzip
+import json
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+import stat
+from typing import Any, Dict, Iterator, Optional, Set
+import zipfile
+import zlib
 
 from vulnparse_pin.app.bootstrap import RuntimeBootstrapState
 from vulnparse_pin.cli.errors import VppError
@@ -25,9 +30,12 @@ from vulnparse_pin.cli.subcommands.source_validation import (
     _resolve_feed_override_source,
 )
 from vulnparse_pin.core.classes.dataclass import RunContext
+from vulnparse_pin.core.diagnostics import VppDiagnostic, diag_offline_intel_cache
 from vulnparse_pin.io.pfhandler import FilePathError, FilePermissionError
 from vulnparse_pin.storage.db import VppDatabase
+from vulnparse_pin.utils.feed_cache import FeedChecksumError, OfflineCacheStaleError
 from vulnparse_pin.utils.nvdcacher import nvd_policy_from_config
+from vulnparse_pin.utils.osv_enrichment import OSVSecurityError
 
 
 def _collect_run_cves_and_purls(db: VppDatabase, run_id: str) -> tuple[Set[str], Set[str]]:
@@ -53,6 +61,70 @@ def _collect_run_cves_and_purls(db: VppDatabase, run_id: str) -> tuple[Set[str],
     return cves, purls
 
 
+_INTEGRITY_OR_POLICY_ERRORS = (
+    FeedChecksumError,
+    FilePathError,
+    FilePermissionError,
+    PermissionError,
+    OSVSecurityError,
+    json.JSONDecodeError,
+    gzip.BadGzipFile,
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+    zlib.error,
+)
+
+
+def _iter_active_exception_chain(exc: BaseException) -> Iterator[BaseException]:
+    """Yield `exc` followed by its active cause or unsuppressed context chain without cycles."""
+    seen: Set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        if cur.__cause__ is not None:
+            cur = cur.__cause__
+        elif not cur.__suppress_context__:
+            cur = cur.__context__
+        else:
+            cur = None
+
+
+def _has_integrity_or_policy_error(exc: BaseException) -> bool:
+    return any(isinstance(cur, _INTEGRITY_OR_POLICY_ERRORS) for cur in _iter_active_exception_chain(exc))
+
+
+def _has_typed_stale_cache_error(exc: BaseException) -> bool:
+    for cur in _iter_active_exception_chain(exc):
+        if isinstance(cur, OfflineCacheStaleError) or getattr(cur, "offline_cache_stale", False) is True:
+            return True
+    return False
+
+
+def _offline_cache_diagnostic_for_error(
+    exc: BaseException,
+    *,
+    feed_name: str,
+    cache_path: str,
+) -> Optional[VppDiagnostic]:
+    """Attach VPP_OFFLINE_INTEL_CACHE_* ONLY for genuinely missing or typed stale caches."""
+    if _has_integrity_or_policy_error(exc):
+        return None
+    try:
+        st = os.lstat(cache_path)
+        if stat.S_ISLNK(st.st_mode):
+            return None
+    except OSError:
+        pass
+    if isinstance(exc, FileNotFoundError):
+        if any(isinstance(cur, ValueError) for cur in _iter_active_exception_chain(exc)):
+            return None
+        return diag_offline_intel_cache(feed_name, cache_path, stale=False)
+    if _has_typed_stale_cache_error(exc):
+        return diag_offline_intel_cache(feed_name, cache_path, stale=True)
+    return None
+
+
 def _load_duckdb_sources(
     ctx: RunContext,
     db: VppDatabase,
@@ -71,13 +143,13 @@ def _load_duckdb_sources(
     load_nvd_fn = _cmd_attr("_load_local_nvd_into_cache", _load_local_nvd_into_cache)
     resolve_override_fn = _cmd_attr("_resolve_feed_override_source", _resolve_feed_override_source)
 
+    fc = runtime.feed_cache
     prevalidate_args_fn(ctx, args, runtime)
     target_cves, target_purls = collect_cves_fn(db, run_id)
     offline_mode = bool(getattr(args, "offline", False))
     cfg_yaml = runtime.cfg_yaml or {}
     enrich_cfg = cfg_yaml.get("enrichment", {}) if isinstance(cfg_yaml, dict) else {}
     confidence_policy = enrich_cfg.get("confidence") if isinstance(enrich_cfg, dict) else None
-    fc = runtime.feed_cache
 
     # Exploit-DB
     exploit_data: Dict[str, Any] = {}
@@ -121,6 +193,18 @@ def _load_duckdb_sources(
                 except VppError:
                     raise
                 except (FilePathError, FilePermissionError, OSError, RuntimeError, ValueError) as exc:
+                    diag = _offline_cache_diagnostic_for_error(
+                        exc,
+                        feed_name="Exploit-DB",
+                        cache_path=str(cache_edb),
+                    )
+                    if diag is not None:
+                        raise VppError(
+                            f"Offline Exploit-DB cache load failure ({cache_edb}): {exc}\n"
+                            f"{diag.format_plain()}",
+                            exit_code=1,
+                            diagnostic=diag,
+                        ) from exc
                     raise VppError(
                         f"Offline Exploit-DB cache integrity or load failure ({cache_edb}): {exc}",
                         exit_code=1,
@@ -131,7 +215,12 @@ def _load_duckdb_sources(
                     exit_code=1,
                 )
             elif edb_source_mode == "offline" and not offline_mode:
-                raise VppError("Offline Exploit-DB source requires --exploit-db PATH.", exit_code=2)
+                diag = diag_offline_intel_cache("Exploit-DB", str(cache_edb), stale=False)
+                raise VppError(
+                    f"Offline Exploit-DB source requires --exploit-db PATH.\n{diag.format_plain()}",
+                    exit_code=2,
+                    diagnostic=diag,
+                )
             else:
                 ctx.logger.warning(
                     "Offline mode: default local Exploit-DB cache not found (%s); continuing with empty Exploit-DB data.",
@@ -155,8 +244,13 @@ def _load_duckdb_sources(
     if not bool(getattr(args, "no_nvd", False)) and nvd_cache is not None:
         if nvd_override:
             nvd_path = Path(nvd_override)
-            if not nvd_path.exists():
-                raise VppError(f"NVD source path does not exist: {nvd_override}", exit_code=1)
+            if not os.path.lexists(str(nvd_path)):
+                diag = diag_offline_intel_cache("NVD", str(nvd_override), stale=False)
+                raise VppError(
+                    f"NVD source path does not exist: {nvd_override}\n{diag.format_plain()}",
+                    exit_code=1,
+                    diagnostic=diag,
+                )
             loaded_n = load_nvd_fn(ctx, nvd_cache, nvd_path, target_cves=target_cves or None)
             nvd_status = f"Offline ({loaded_n} CVEs)"
         elif target_cves:
@@ -236,6 +330,18 @@ def _load_duckdb_sources(
                 except VppError:
                     raise
                 except (FilePathError, FilePermissionError, OSError, RuntimeError, ValueError) as exc:
+                    diag = _offline_cache_diagnostic_for_error(
+                        exc,
+                        feed_name="KEV",
+                        cache_path=str(kev_cache_path),
+                    )
+                    if diag is not None:
+                        raise VppError(
+                            f"Offline KEV cache load failure ({kev_cache_path}): {exc}\n"
+                            f"{diag.format_plain()}",
+                            exit_code=1,
+                            diagnostic=diag,
+                        ) from exc
                     raise VppError(
                         f"Offline KEV cache integrity or load failure ({kev_cache_path}): {exc}",
                         exit_code=1,
@@ -246,7 +352,12 @@ def _load_duckdb_sources(
                     exit_code=1,
                 )
             elif not offline_mode:
-                raise VppError(f"Missing offline KEV cache: {kev_cache_path}", exit_code=1)
+                diag = diag_offline_intel_cache("KEV", str(kev_cache_path), stale=False)
+                raise VppError(
+                    f"Missing offline KEV cache: {kev_cache_path}\n{diag.format_plain()}",
+                    exit_code=1,
+                    diagnostic=diag,
+                )
             else:
                 ctx.logger.warning(
                     "Offline mode: default local KEV cache not found (%s); continuing with empty KEV data.",
@@ -301,6 +412,18 @@ def _load_duckdb_sources(
                 except VppError:
                     raise
                 except (FilePathError, FilePermissionError, OSError, RuntimeError, ValueError) as exc:
+                    diag = _offline_cache_diagnostic_for_error(
+                        exc,
+                        feed_name="EPSS",
+                        cache_path=str(epss_cache_path),
+                    )
+                    if diag is not None:
+                        raise VppError(
+                            f"Offline EPSS cache load failure ({epss_cache_path}): {exc}\n"
+                            f"{diag.format_plain()}",
+                            exit_code=1,
+                            diagnostic=diag,
+                        ) from exc
                     raise VppError(
                         f"Offline EPSS cache integrity or load failure ({epss_cache_path}): {exc}",
                         exit_code=1,
@@ -313,7 +436,12 @@ def _load_duckdb_sources(
                     exit_code=1,
                 )
             elif not offline_mode:
-                raise VppError(f"Missing offline EPSS cache: {epss_cache_path}", exit_code=1)
+                diag = diag_offline_intel_cache("EPSS", str(epss_cache_path), stale=False)
+                raise VppError(
+                    f"Missing offline EPSS cache: {epss_cache_path}\n{diag.format_plain()}",
+                    exit_code=1,
+                    diagnostic=diag,
+                )
             else:
                 ctx.logger.warning(
                     "Offline mode: default local EPSS cache not found (%s); continuing with empty EPSS data.",
@@ -343,12 +471,39 @@ def _load_duckdb_sources(
             budget = getattr(args, "ghsa_budget", None) or enrich_cfg.get("ghsa_online_prefetch_budget") or 25
             ghsa_source_obj.preload_online_for_cves(target_cves, max_lookups=int(budget))
         else:
-            ghsa_source_obj.load_offline(
-                db_path=ghsa_arg,
-                target_cves=target_cves,
-                target_purls=target_purls or None,
-                force_reindex=bool(getattr(args, "refresh_cache", False)),
-            )
+            try:
+                ghsa_source_obj.load_offline(
+                    db_path=ghsa_arg,
+                    target_cves=target_cves,
+                    target_purls=target_purls or None,
+                    force_reindex=bool(getattr(args, "refresh_cache", False)),
+                )
+            except VppError:
+                raise
+            except (
+                FilePathError,
+                FilePermissionError,
+                FileNotFoundError,
+                OSError,
+                RuntimeError,
+                ValueError,
+                zipfile.BadZipFile,
+            ) as exc:
+                diag = _offline_cache_diagnostic_for_error(
+                    exc,
+                    feed_name="GHSA",
+                    cache_path=str(ghsa_arg),
+                )
+                if diag is not None:
+                    raise VppError(
+                        f"Failed to load offline GHSA cache '{ghsa_arg}': {exc}\n{diag.format_plain()}",
+                        exit_code=1,
+                        diagnostic=diag,
+                    ) from exc
+                raise VppError(
+                    f"Failed to load offline GHSA cache '{ghsa_arg}': {exc}",
+                    exit_code=1,
+                ) from exc
 
     # OSV
     osv_source_obj = None
@@ -362,12 +517,42 @@ def _load_duckdb_sources(
     )
     if osv_arg:
         osv_source_obj = OSVEnrichmentSource(ctx)
-        osv_source_obj.load_offline(
-            db_path=str(osv_arg),
-            target_cves=target_cves or None,
-            target_purls=target_purls or None,
-            force_reindex=bool(getattr(args, "refresh_cache", False)),
-        )
+        try:
+            osv_source_obj.load_offline(
+                db_path=str(osv_arg),
+                target_cves=target_cves or None,
+                target_purls=target_purls or None,
+                force_reindex=bool(getattr(args, "refresh_cache", False)),
+            )
+        except VppError:
+            raise
+        except (
+            FilePathError,
+            FilePermissionError,
+            FileNotFoundError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            zipfile.BadZipFile,
+            zipfile.LargeZipFile,
+            zlib.error,
+            EOFError,
+        ) as exc:
+            diag = _offline_cache_diagnostic_for_error(
+                exc,
+                feed_name="OSV",
+                cache_path=str(osv_arg),
+            )
+            if diag is not None:
+                raise VppError(
+                    f"Failed to load offline OSV cache '{osv_arg}': {exc}\n{diag.format_plain()}",
+                    exit_code=1,
+                    diagnostic=diag,
+                ) from exc
+            raise VppError(
+                f"Failed to load offline OSV cache '{osv_arg}': {exc}",
+                exit_code=1,
+            ) from exc
 
     # Extended Threat Intel: VulnCheck KEV++ & ENISA EUVD (offline snapshots or existing signed local cache)
     from vulnparse_pin.utils.vulncheck_euvd import (
