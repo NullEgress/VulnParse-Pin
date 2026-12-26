@@ -40,7 +40,7 @@ VulnParse-Pin applies a real-world exploitation and exposure-first triage model:
 7. `Summary@2.0` (`SummaryV2Pass`) → unified SQL summary aggregation
 
 > [!NOTE]
-> Legacy in-memory `ScanResult` passes (`Scoring@2.0`, `ACI@1.0`, `TopN@1.0`, `Summary@1.0`) remain available only for backward-compatible Python API callers; the v2.2.0 CLI exposes 14 subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `assets`, `simulate`, `triage`) operating over `.vpp.db` and `run_v2_duckdb_pipeline()` rather than the legacy in-memory pipeline.
+> Legacy in-memory `ScanResult` passes (`Scoring@2.0`, `ACI@1.0`, `TopN@1.0`, `Summary@1.0`) remain available only for backward-compatible Python API callers; the v2.2.0 CLI exposes 16 subcommands (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`) operating over `.vpp.db` and `run_v2_duckdb_pipeline()` rather than the legacy in-memory pipeline.
 
 ### Pre-KEV & EPSS Velocity Hydration (`populate_enrichment_snapshots`)
 

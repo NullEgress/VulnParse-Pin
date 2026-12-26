@@ -1474,6 +1474,11 @@ def test_pillar3_r4_09_mcp_scan_and_diff_workspace_config_sqlite_pfh_and_assets(
     tamper_res = disp.call_tool("vpp_scan_and_diff", {"inputs": ["ws_scan.sarif"]})
     assert tamper_res.get("isError") is True
     bad_sqlite.unlink()
+    orphan_sig = Path(f"{bad_sqlite}.sig.json")
+    if orphan_sig.exists():
+        orphan_res = disp.call_tool("vpp_scan_and_diff", {"inputs": ["ws_scan.sarif"]})
+        assert orphan_res.get("isError") is True
+        orphan_sig.unlink()
 
     # 3. Custom pfh is respected (allows inside allowed_dir, rejects outside allowed_dir)
     allowed_dir = ws_dir / "allowed_scans"

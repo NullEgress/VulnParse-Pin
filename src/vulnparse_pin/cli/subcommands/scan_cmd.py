@@ -79,7 +79,10 @@ def run_scan_command(args: Any) -> int:
     print_summary_fn = _cmd_attr("_print_v2_summary", _print_v2_summary)
 
     if not bool(getattr(args, "debug_path_policy", False)):
-        pre_paths = app_paths_cls.resolve(portable=getattr(args, "portable", None))
+        pre_paths = app_paths_cls.resolve(
+            portable=getattr(args, "portable", None),
+            cache_dir_override=getattr(args, "intel_cache_dir", None),
+        )
         skip_dbs: Set[str] = set()
         if bool(getattr(args, "no_nvd", False)):
             skip_dbs.add("nvd_cache.sqlite3")
@@ -105,6 +108,11 @@ def run_scan_command(args: Any) -> int:
     validate_wh_fn(ctx)
     prevalidate_src_fn(ctx, args, runtime)
 
+    raw_args_db = getattr(args, "db", None)
+    raw_args_db_str = str(raw_args_db).strip() if raw_args_db is not None else ""
+    db_str: Optional[str] = (
+        raw_args_db_str if (raw_args_db_str and raw_args_db_str != ":memory:") else None
+    )
     db_path = auth_out_fn(pfh, args.db, label="DuckDB Workspace")
     try:
         validate_db_fn(db_path)
@@ -245,7 +253,10 @@ def run_scan_command(args: Any) -> int:
             if baseline_id:
                 try:
                     diff_report = diff_engine_cls(db, decisions_registry=decisions_reg).compare(
-                        baseline_id, run_id, persist=True
+                        baseline_id,
+                        run_id,
+                        persist=True,
+                        db_path_hint=db_str,
                     )
                 except ValueError as exc:
                     raise VppError(str(exc), exit_code=1) from exc

@@ -17,6 +17,7 @@ import re
 from typing import Optional
 
 from vulnparse_pin import __version__
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 WORKBENCH_RESOURCE_URI = "ui://vpp/workbench.html"
 WORKBENCH_MIME_TYPE = "text/html;profile=mcp-app"
@@ -518,10 +519,15 @@ html[data-theme="light"] .vpp-emb-sh    { fill: #8f101a; }
 .vpp-md code { background: var(--vpp-chip-bg); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
 .vpp-md hr { border: 0; border-top: 1px solid var(--vpp-border); margin: 4px 0; }
 .vpp-viewer-pre { max-height: 760px; margin: 0; }
+.vpp-occ-conflict { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--vpp-warn); border-radius: 6px; background: var(--vpp-bg-elevated); color: var(--vpp-fg); }
+.vpp-mode-bar { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; border-top: 1px solid var(--vpp-border); }
+.vpp-badge-ro { background: var(--vpp-ok-soft); color: var(--vpp-ok); border: 1px solid var(--vpp-ok); }
+.vpp-badge-rw { background: var(--vpp-warn-soft); color: var(--vpp-warn); border: 1px solid var(--vpp-warn); }
+.vpp-tip { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin-left: 4px; border-radius: 999px; border: 1px solid var(--vpp-border); font-size: 10px; font-weight: 700; color: var(--vpp-fg-muted); cursor: help; vertical-align: middle; }
 .vpp-hidden { display: none !important; }
 """
 
-_WORKBENCH_JS = """
+_WORKBENCH_JS_SOURCE = """
 (function () {
   var FALLBACK_TARGET_ORIGIN = String.fromCharCode(42);
   var RPC_TIMEOUT_MS = 30000;
@@ -619,6 +625,29 @@ _WORKBENCH_JS = """
     while (node.firstChild) {
       node.removeChild(node.firstChild);
     }
+  }
+
+  var GLOSSARY = {
+    "Track A": "CVE Threat: known vulnerability tracked by CVE ID",
+    "Track B": "Exposure / Weakness: misconfiguration or non-CVE scanner rule",
+    "Pre-KEV": "Early Exploit Velocity Warning: elevated likelihood of imminent active exploitation",
+    "Shadow ML": "Audit-Only Explanation: ML signal logged for transparency with zero score/SLA impact",
+    "OCC ETag": "Concurrent-Edit Safety Lock: prevents overwriting external edits to YAML files",
+    "UNVERIFIED_ASSET_MISSING": "Asset disappeared from follow-up scan — not proven patched; verify scan coverage",
+    "VEX_CONFLICT_OVERRIDE": "Vendor 'not_affected' VEX claim overridden by active exploit/KEV evidence"
+  };
+
+  function applyGlossary(node, term, addHint) {
+    if (!node || !hasOwn(GLOSSARY, term)) { return node; }
+    var desc = GLOSSARY[term];
+    node.setAttribute("title", desc);
+    if (addHint) {
+      var tip = el("span", "vpp-tip", "?");
+      tip.setAttribute("title", desc);
+      tip.setAttribute("aria-label", term + ": " + desc);
+      node.appendChild(tip);
+    }
+    return node;
   }
 
   function safeNum(v, dflt) {
@@ -860,11 +889,58 @@ _WORKBENCH_JS = """
           if (body && hasOwn(body, "current_sha256")) {
             err.currentSha256 = body.current_sha256;
           }
+          if (body && hasOwn(body, "expected_sha256")) {
+            err.expectedSha256 = body.expected_sha256;
+          }
+          if (body && hasOwn(body, "diagnostic")) {
+            err.diagnostic = body.diagnostic;
+          }
           throw err;
         }
         return body.result;
       });
     });
+  }
+
+  function buildOccPrecondition(shaVal) {
+    if (shaVal) {
+      return { expected: shaVal, headers: { "If-Match": '"' + shaVal + '"' } };
+    }
+    return { expected: "absent", headers: { "If-None-Match": String.fromCharCode(42) } };
+  }
+
+  function renderOccConflictBanner(containerEl, kindLabel, err, onReload) {
+    if (!containerEl) { return; }
+    clearNode(containerEl);
+    var box = el("span", "vpp-occ-conflict");
+    box.setAttribute("role", "alert");
+    box.appendChild(applyGlossary(el("span", "vpp-badge vpp-badge-warn", "OCC ETag"), "OCC ETag", true));
+    var expTxt = (err && err.expectedSha256) ? String(err.expectedSha256) : "absent";
+    var curTxt = (err && err.currentSha256) ? String(err.currentSha256) : "absent";
+    var detail = "Conflict (409): " + kindLabel + " changed on disk (expected " + expTxt + ", current " + curTxt + "). Your pending edits were preserved — click Reload Latest State before retrying.";
+    box.appendChild(el("span", "", detail));
+    var diag = (err && err.diagnostic && typeof err.diagnostic === "object") ? err.diagnostic : null;
+    if (diag && diag.why_blocked) {
+      box.appendChild(el("span", "vpp-sub", "Why blocked: " + String(diag.why_blocked)));
+    }
+    if (diag && diag.recovery_cmd) {
+      box.appendChild(el("span", "vpp-sub", "Recovery: " + String(diag.recovery_cmd)));
+    }
+    var reloadBtn = el("button", "vpp-btn vpp-btn-primary", "Reload Latest State");
+    reloadBtn.type = "button";
+    reloadBtn.addEventListener("click", function () {
+      clearNode(containerEl);
+      containerEl.textContent = "Reloading latest " + kindLabel + " state...";
+      Promise.resolve(onReload()).then(function (r) {
+        containerEl.textContent = (r === null || (r && r.isError === true))
+          ? ("Reload failed for " + kindLabel + "; retry.")
+          : ("Reloaded latest " + kindLabel + " state — retry.");
+      }).catch(function (e) {
+        containerEl.textContent = "Reload failed: " + String((e && e.message) || e || "error");
+      });
+    });
+    box.appendChild(reloadBtn);
+    containerEl.appendChild(box);
   }
 
   function callServerTool(name, args, expectedLoadSeq) {
@@ -1767,7 +1843,9 @@ _WORKBENCH_JS = """
       (function (cd) {
         var clickAction = cd[3];
         var card = el("div", clickAction ? "vpp-kpi vpp-kpi-click" : "vpp-kpi");
-        card.appendChild(el("div", "vpp-kpi-label", cd[0]));
+        var kLbl = el("div", "vpp-kpi-label", cd[0]);
+        if (cd[0] === "Pre-KEV") { applyGlossary(kLbl, "Pre-KEV", true); }
+        card.appendChild(kLbl);
         card.appendChild(el("div", "vpp-kpi-val", cd[1]));
         card.appendChild(el("div", "vpp-kpi-sub", cd[2]));
         if (clickAction) {
@@ -2436,7 +2514,7 @@ _WORKBENCH_JS = """
         }
         top.appendChild(headLeft);
         var pkScore = item.pre_kev_score !== undefined && item.pre_kev_score !== null ? safeNum(item.pre_kev_score, 0).toFixed(3) : "n/a";
-        top.appendChild(el("span", "vpp-badge vpp-badge-warn", "Pre-KEV " + pkScore));
+        top.appendChild(applyGlossary(el("span", "vpp-badge vpp-badge-warn", "Pre-KEV " + pkScore), "Pre-KEV"));
         row.appendChild(top);
         var slopeVal = item.epss_slope !== undefined && item.epss_slope !== null ? safeNum(item.epss_slope, 0).toFixed(4) : "n/a";
         var reasons = Array.isArray(item.pre_kev_reasons) && item.pre_kev_reasons.length > 0 ? item.pre_kev_reasons.join(", ") : "velocity signal";
@@ -2833,14 +2911,17 @@ _WORKBENCH_JS = """
           badges.appendChild(el("span", "vpp-badge " + (isP1Tier(item.priority_tier) ? "vpp-badge-danger" : "vpp-badge-accent"), item.priority_tier));
         }
         if (item.in_kev) { badges.appendChild(el("span", "vpp-badge vpp-badge-danger", "KEV")); }
-        if (item.pre_kev_flag) { badges.appendChild(el("span", "vpp-badge vpp-badge-warn", "Pre-KEV")); }
+        if (item.pre_kev_flag) { badges.appendChild(applyGlossary(el("span", "vpp-badge vpp-badge-warn", "Pre-KEV"), "Pre-KEV")); }
         badges.appendChild(el("span", "vpp-badge", "Score " + safeNum(item.operational_score, 0).toFixed(2)));
         top.appendChild(badges);
         row.appendChild(top);
         var meta = el("div", "vpp-meta-strip");
         meta.appendChild(kvInline("Asset", item.hostname || item.ip_address || item.asset_id || "n/a", "vpp-kv-val-accent", true));
         meta.appendChild(kvInline("SLA", item.sla_bucket || "n/a", slaToneCls(item.sla_bucket), false));
-        meta.appendChild(kvInline("Track", item.scoring_track || "n/a", "", true));
+        var trkNode = kvInline("Track", item.scoring_track || "n/a", "", true);
+        if (item.scoring_track === "cve_threat") { applyGlossary(trkNode, "Track A"); }
+        else if (item.scoring_track === "exposure_weakness") { applyGlossary(trkNode, "Track B"); }
+        meta.appendChild(trkNode);
         if (item.inventory_status === "unmatched_shadow") {
           meta.appendChild(el("span", "vpp-badge vpp-badge-warn", "SHADOW IT"));
         }
@@ -2943,12 +3024,27 @@ _WORKBENCH_JS = """
     coreGrid.appendChild(kvCell("SLA Bucket", ssvc.sla_bucket || "n/a", slaToneCls(ssvc.sla_bucket), false));
     var decTone = detBadge ? (detBadge.kind === "invalidated" ? "vpp-kv-val-danger" : "vpp-kv-val-ok") : "";
     coreGrid.appendChild(kvCell("Decision Status", ssvc.decision_status || "active", decTone, true));
-    coreGrid.appendChild(kvCell("Scoring Track", f.scoring_track || "n/a", "", true));
+    var trkCell = kvCell("Scoring Track", f.scoring_track || "n/a", "", true);
+    if (f.scoring_track === "cve_threat") { applyGlossary(trkCell, "Track A", true); }
+    else if (f.scoring_track === "exposure_weakness") { applyGlossary(trkCell, "Track B", true); }
+    coreGrid.appendChild(trkCell);
     var cvssVal = String(st.cvss_score !== undefined && st.cvss_score !== null ? st.cvss_score : "n/a");
     if (st.cvss_provenance) { cvssVal += " (" + String(st.cvss_provenance) + ")"; }
     coreGrid.appendChild(kvCell("CVSS / Provenance", cvssVal, "", true));
     coreGrid.appendChild(kvCell("EPSS Probability", st.epss_score !== undefined && st.epss_score !== null ? String(st.epss_score) : "n/a", "", true));
     box.appendChild(coreGrid);
+
+    var vexAssumed = (ssvc.assumed_state && typeof ssvc.assumed_state === "object" && ssvc.assumed_state.vex && typeof ssvc.assumed_state.vex === "object") ? ssvc.assumed_state.vex : null;
+    var vexReasonStr = String(ssvc.vex_rationale || f.vex_rationale || ssvc.rationale_summary || "");
+    var vexStatusLow = String(ssvc.vex_status || f.vex_status || "").trim().toLowerCase();
+    if ((vexAssumed && vexAssumed.conflict_override) || vexStatusLow === "conflict_override" || vexStatusLow.indexOf("vex_conflict_override") >= 0 || vexReasonStr.indexOf("VEX_CONFLICT_OVERRIDE") >= 0) {
+      var vexBox = el("div", "vpp-callout vpp-callout-warn");
+      var vexRow = el("div", "vpp-toolbar");
+      vexRow.appendChild(applyGlossary(el("span", "vpp-badge vpp-badge-warn", "VEX_CONFLICT_OVERRIDE"), "VEX_CONFLICT_OVERRIDE", true));
+      vexRow.appendChild(el("span", null, vexReasonStr || GLOSSARY.VEX_CONFLICT_OVERRIDE));
+      vexBox.appendChild(vexRow);
+      box.appendChild(vexBox);
+    }
 
     if (ssvc.ssvc_path || ssvc.rationale_summary) {
       var ratBlock = el("div", "vpp-detail-block");
@@ -2960,7 +3056,7 @@ _WORKBENCH_JS = """
     var ml = d.ml_aci || {};
     var attrs = Array.isArray(ml.attributions) ? ml.attributions : [];
     var mlHead = el("div", "vpp-section-head");
-    mlHead.appendChild(el("span", null, "ACI@3.0 ML Attributions"));
+    mlHead.appendChild(applyGlossary(el("span", null, "ACI@3.0 ML Attributions"), "Shadow ML", true));
     var mlMeta = el("div", "vpp-meta-strip");
     mlMeta.appendChild(kvInline("Model", String(ml.model_id || "heuristic/off"), "", true));
     mlMeta.appendChild(kvInline("Confidence", ml.confidence !== null && ml.confidence !== undefined ? safeNum(ml.confidence, 0).toFixed(3) : "n/a", "vpp-kv-val-accent", true));
@@ -2989,7 +3085,7 @@ _WORKBENCH_JS = """
 
     var pk = d.pre_kev || {};
     var pkHead = el("div", "vpp-section-head");
-    pkHead.appendChild(el("span", null, "Pre-KEV Velocity"));
+    pkHead.appendChild(applyGlossary(el("span", null, "Pre-KEV Velocity"), "Pre-KEV", true));
     box.appendChild(pkHead);
     var pkGrid = el("div", "vpp-kv-grid");
     pkGrid.appendChild(kvCell("Pre-KEV Flag", String(Boolean(pk.flag)), Boolean(pk.flag) ? "vpp-kv-val-warn" : "", true));
@@ -3212,27 +3308,30 @@ _WORKBENCH_JS = """
               promoBtn.addEventListener("click", function () {
                 var msgEl = document.getElementById("vpp-promo-msg");
                 var pPayload = buildRowPayload();
-                if (state.assetsSha256) { pPayload.expected_assets_sha256 = state.assetsSha256; }
-                var hdrs = state.assetsSha256 ? { "If-Match": '"' + state.assetsSha256 + '"' } : undefined;
+                var occ = buildOccPrecondition(state.assetsSha256);
+                pPayload.expected_assets_sha256 = occ.expected;
                 if (msgEl) { msgEl.textContent = "Promoting shadow asset rule..."; }
                 state.statusText = "Promoting shadow asset rule...";
                 renderStatus();
-                callLoopbackRpc("gui_promote_shadow_asset", pPayload, hdrs).then(function (res) {
+                callLoopbackRpc("gui_promote_shadow_asset", pPayload, occ.headers).then(function (res) {
                   if (res && res.assets_sha256) { state.assetsSha256 = String(res.assets_sha256); }
                   var okTxt = "Promoted rule '" + String(res.rule_id || "auto") + "' to assets.yaml (ledger chained).";
                   if (msgEl) { msgEl.textContent = okTxt; }
                   state.statusText = okTxt;
                   loadLoopbackRunData(state.runId);
                 }).catch(function (err) {
-                  var errTxt = (err && err.status === 409)
-                    ? ("Conflict (409): assets.yaml changed on disk — refreshing overview. " + String(err.message || ""))
-                    : ("Error: " + String(err.message || err));
+                  if (err && err.status === 409) {
+                    state.statusText = "Conflict (409): assets changed on disk — click Reload Latest State before retrying.";
+                    renderStatus();
+                    renderOccConflictBanner(msgEl, "assets", err, function () {
+                      return callServerTool("gui_assets_overview", { run_id: state.runId || undefined });
+                    });
+                    return;
+                  }
+                  var errTxt = "Error: " + String(err.message || err);
                   if (msgEl) { msgEl.textContent = errTxt; }
                   state.statusText = errTxt;
                   renderStatus();
-                  if (err && err.status === 409) {
-                    callServerTool("gui_assets_overview", { run_id: state.runId || undefined });
-                  }
                 });
               });
               var pBtn = el("button", "vpp-btn", "Prefill Promote");
@@ -3480,7 +3579,11 @@ _WORKBENCH_JS = """
       var tr = el("tr");
       columns.forEach(function (c) {
         var val = typeof c[1] === "function" ? c[1](r) : r[c[1]];
-        tr.appendChild(el("td", "vpp-mono", val !== undefined && val !== null ? String(val) : "—"));
+        var valStr = val !== undefined && val !== null ? String(val) : "—";
+        var td = el("td", "vpp-mono", valStr);
+        if (valStr.indexOf("UNVERIFIED_ASSET_MISSING") >= 0) { applyGlossary(td, "UNVERIFIED_ASSET_MISSING", true); }
+        else if (valStr.indexOf("VEX_CONFLICT_OVERRIDE") >= 0 || valStr.trim().toLowerCase() === "conflict_override") { applyGlossary(td, "VEX_CONFLICT_OVERRIDE", true); }
+        tr.appendChild(td);
       });
       tbody.appendChild(tr);
     }
@@ -3585,7 +3688,12 @@ _WORKBENCH_JS = """
     renderDiffSectionTable(bodyNode, "Verified Remediations", dr.verified_remediated || [], [
       ["Finding / CVE", function (r) { return r.primary_cve || r.finding_id; }],
       ["Title", "title"],
-      ["Asset Present", "asset_still_present"]
+      ["Asset Present", function (r) {
+        if (r.remediation_status === "UNVERIFIED_ASSET_MISSING" || r.asset_still_present === false) {
+          return "false (UNVERIFIED_ASSET_MISSING)";
+        }
+        return r.asset_still_present;
+      }]
     ]);
     renderDiffSectionTable(bodyNode, "Invalidated Waiver Assumptions", dr.invalidated_assumptions || [], [
       ["Decision ID", "decision_id"],
@@ -3880,13 +3988,13 @@ _WORKBENCH_JS = """
         var msgEl = document.getElementById("vpp-def-msg");
         var payload = collectDeferralPayload(msgEl);
         if (!payload) { return; }
-        if (state.decisionsSha256) { payload.expected_decisions_sha256 = state.decisionsSha256; }
-        var defHdrs = state.decisionsSha256 ? { "If-Match": '"' + state.decisionsSha256 + '"' } : undefined;
+        var defOcc = buildOccPrecondition(state.decisionsSha256);
+        payload.expected_decisions_sha256 = defOcc.expected;
         if (msgEl) { msgEl.textContent = "Saving deferral..."; }
         var gotoBtn = document.getElementById("vpp-def-goto-tab");
         if (gotoBtn) { gotoBtn.classList.add("vpp-hidden"); }
         var prevSelectedFid = state.selectedFindingId;
-        callLoopbackRpc("gui_propose_deferral", payload, defHdrs).then(function (res) {
+        callLoopbackRpc("gui_propose_deferral", payload, defOcc.headers).then(function (res) {
           if (res && res.decisions_sha256) { state.decisionsSha256 = String(res.decisions_sha256); }
           var decId = res && res.decision && res.decision.id ? String(res.decision.id) : "deferral";
           var mCnt = safeNum(res && res.matched_findings_count, 0);
@@ -3905,8 +4013,11 @@ _WORKBENCH_JS = """
           });
         }).catch(function (err) {
           if (err && err.status === 409) {
-            if (msgEl) { msgEl.textContent = "Conflict (409): decisions changed on disk — refreshing overview."; }
-            callServerTool("gui_deferrals_overview", { run_id: state.runId || undefined });
+            state.statusText = "Conflict (409): decisions changed on disk — click Reload Latest State before retrying.";
+            renderStatus();
+            renderOccConflictBanner(msgEl, "decisions", err, function () {
+              return callServerTool("gui_deferrals_overview", { run_id: state.runId || undefined });
+            });
             return;
           }
           if (msgEl) { msgEl.textContent = "Error: " + String(err.message || err); }
@@ -3992,17 +4103,20 @@ _WORKBENCH_JS = """
           owner: document.getElementById("vpp-promo-owner").value.trim() || undefined,
           env: envList.length ? envList : undefined
         };
-        if (state.assetsSha256) { payload.expected_assets_sha256 = state.assetsSha256; }
-        var promoHdrs = state.assetsSha256 ? { "If-Match": '"' + state.assetsSha256 + '"' } : undefined;
+        var promoOcc = buildOccPrecondition(state.assetsSha256);
+        payload.expected_assets_sha256 = promoOcc.expected;
         if (msgEl) { msgEl.textContent = "Promoting shadow asset rule..."; }
-        callLoopbackRpc("gui_promote_shadow_asset", payload, promoHdrs).then(function (res) {
+        callLoopbackRpc("gui_promote_shadow_asset", payload, promoOcc.headers).then(function (res) {
           if (res && res.assets_sha256) { state.assetsSha256 = String(res.assets_sha256); }
           if (msgEl) { msgEl.textContent = "Promoted rule '" + String(res.rule_id || payload.rule_id || "auto") + "' to assets.yaml (ledger chained)."; }
           loadLoopbackRunData(state.runId);
         }).catch(function (err) {
           if (err && err.status === 409) {
-            if (msgEl) { msgEl.textContent = "Conflict (409): assets.yaml changed on disk — refreshing overview."; }
-            callServerTool("gui_assets_overview", { run_id: state.runId || undefined });
+            state.statusText = "Conflict (409): assets changed on disk — click Reload Latest State before retrying.";
+            renderStatus();
+            renderOccConflictBanner(msgEl, "assets", err, function () {
+              return callServerTool("gui_assets_overview", { run_id: state.runId || undefined });
+            });
             return;
           }
           if (msgEl) { msgEl.textContent = "Error: " + String(err.message || err); }
@@ -4417,6 +4531,170 @@ _WORKBENCH_JS = """
 """
 
 
+def _compact_workbench_js(source: str) -> str:
+    """
+    Lexer-safe JS comment and safe-whitespace compactor.
+
+    Preserves single/double/template strings and single-line regex literals verbatim,
+    strips comments and blank lines, and removes redundant spaces/newlines around
+    non-ambiguous punctuators without altering operator spacing or ASI boundaries.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    in_str: Optional[str] = None
+    in_regex = False
+    in_regex_class = False
+    prev_sig = ""
+    cur_word = ""
+    _star = chr(42)
+    regex_prev_tokens = frozenset(
+        {"", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "+", "-", _star, "%", "^", "~", "<", ">"}
+    )
+    regex_prev_words = frozenset(
+        {"return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "else", "do"}
+    )
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if in_str is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(source[i + 1])
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+                prev_sig = "STR"
+                cur_word = ""
+            i += 1
+            continue
+        if in_regex:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(source[i + 1])
+                i += 2
+                continue
+            if ch == "[":
+                in_regex_class = True
+            elif ch == "]":
+                in_regex_class = False
+            elif ch == "/" and not in_regex_class:
+                in_regex = False
+                prev_sig = "REG"
+                cur_word = ""
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == _star:
+            i += 2
+            while i + 1 < n and not (source[i] == _star and source[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        if ch in ('"', "'", "`"):
+            in_str = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and (prev_sig in regex_prev_tokens or cur_word in regex_prev_words):
+            in_regex = True
+            in_regex_class = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch in ("\r", "\n"):
+            while out and out[-1] in (" ", "\t"):
+                out.pop()
+            if out and out[-1] not in ("\n", ";", "{", ","):
+                out.append("\n")
+            i += 1
+            while i < n and source[i] in (" ", "\t", "\r", "\n"):
+                i += 1
+            continue
+        if ch in (" ", "\t"):
+            if out and out[-1] not in (" ", "\n", ",", ";", "(", "[", "{"):
+                out.append(" ")
+            i += 1
+            continue
+        if ch in (",", ";", ")", "]") and out and out[-1] == " ":
+            out.pop()
+        elif ch == "{" and len(out) >= 2 and out[-1] == " " and out[-2] == ")":
+            out.pop()
+        elif ch == "(" and out and out[-1] == " " and cur_word in ("if", "for", "while", "switch", "catch"):
+            out.pop()
+        out.append(ch)
+        if ch.isalnum() or ch in ("_", "$"):
+            cur_word = (cur_word + ch) if prev_sig == "ID" else ch
+            prev_sig = "ID"
+        else:
+            cur_word = ""
+            prev_sig = ch
+        i += 1
+    compacted = "".join(out).strip()
+    if compacted.startswith("(function (){"):
+        compacted = "(function () {" + compacted[len("(function (){") :]
+    return compacted
+
+
+def _compact_workbench_css(source: str) -> str:
+    """String-aware CSS comment and whitespace compactor preserving canonical layout markers."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    in_str: Optional[str] = None
+    _star = chr(42)
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if in_str is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(source[i + 1])
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch == "/" and nxt == _star:
+            i += 2
+            while i + 1 < n and not (source[i] == _star and source[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        if ch in ('"', "'"):
+            in_str = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch in (" ", "\t", "\r", "\n"):
+            if out and out[-1] not in (" ", "{", "}", ";", ",", ":"):
+                out.append(" ")
+            i += 1
+            continue
+        if ch in ("{", "}", ";", ",", ":") and out and out[-1] == " ":
+            out.pop()
+        if ch == "}" and out and out[-1] == ";":
+            out.pop()
+        out.append(ch)
+        i += 1
+    compacted = "".join(out).strip()
+    compacted = compacted.replace(".vpp-md{display:block;", ".vpp-md { display: block;")
+    compacted = compacted.replace(
+        ".vpp-table-wrap{overflow-x:auto;flex-shrink:0}",
+        ".vpp-table-wrap { overflow-x: auto; flex-shrink: 0; }",
+    )
+    return compacted
+
+
+_WORKBENCH_JS = _compact_workbench_js(_WORKBENCH_JS_SOURCE)
+
+
 def _escape_json_for_script_tag(raw_json: str) -> str:
     """Defensively escape characters that could break out of a <script type='application/json'> block."""
     return (
@@ -4429,6 +4707,55 @@ def _escape_json_for_script_tag(raw_json: str) -> str:
     )
 
 
+def _truncate_and_escape_html(text: str, *, max_bytes: int = 64) -> str:
+    """Truncate text on character boundaries so `html.escape(..., quote=True)` fits within `max_bytes` UTF-8 bytes."""
+    if not text or max_bytes <= 0:
+        return ""
+    escaped_full = html.escape(text, quote=True)
+    if len(escaped_full.encode("utf-8")) <= max_bytes:
+        return escaped_full
+    lo = 0
+    hi = min(len(text), max_bytes)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(html.escape(text[:mid], quote=True).encode("utf-8")) <= max_bytes:
+            lo = mid
+        else:
+            hi = mid - 1
+    cand = text[:lo].strip()
+    if not cand:
+        return ""
+    return html.escape(cand, quote=True)
+
+
+def _sanitize_html_label(
+    value: Optional[str],
+    *,
+    max_chars: int = 96,
+    max_bytes: int = 64,
+) -> Optional[str]:
+    """Strip directory prefixes (/ and \\), ANSI/BiDi/control chars, and HTML-escape compact header labels within a UTF-8 byte cap."""
+    if value is None:
+        return None
+    raw = sanitize_terminal_text(str(value), multiline=False).strip()
+    if not raw:
+        return None
+    trimmed = raw.rstrip("/\\")
+    if not trimmed:
+        return None
+    parts = [seg for seg in re.split(r"[\\/]", trimmed) if seg]
+    if not parts:
+        return None
+    base = parts[-1].strip()
+    if not base or base in (".", "..") or re.fullmatch(r"[A-Za-z]:", base):
+        return None
+    cleaned = sanitize_terminal_text(base, max_chars=max_chars, multiline=False).strip()
+    if not cleaned:
+        return None
+    escaped = _truncate_and_escape_html(cleaned, max_bytes=max_bytes)
+    return escaped or None
+
+
 def render_workbench_html(
     *,
     mode: str = "mcp",
@@ -4436,6 +4763,8 @@ def render_workbench_html(
     embedded_snapshot_json: Optional[str] = None,
     allow_write: bool = False,
     initial_run_id: Optional[str] = None,
+    db_display: Optional[str] = None,
+    config_display: Optional[str] = None,
 ) -> str:
     """Return self-contained zero-CDN 8-tab HTML workbench document (< 200 KB in default MCP mode)."""
     norm_mode = str(mode or "mcp").strip().lower()
@@ -4450,21 +4779,25 @@ def render_workbench_html(
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         f'<meta http-equiv="Content-Security-Policy" content="{csp_policy}">',
     ]
+    safe_initial_run = (
+        _truncate_and_escape_html(
+            sanitize_terminal_text(str(initial_run_id), multiline=False).strip(),
+            max_bytes=64,
+        )
+        if initial_run_id is not None and str(initial_run_id).strip()
+        else ""
+    )
     if norm_mode == "loopback":
         safe_csrf = html.escape(str(csrf_token or ""), quote=True)
         meta_lines.append('<meta name="vpp-gui-mode" content="loopback">')
         meta_lines.append(f'<meta name="vpp-csrf" content="{safe_csrf}">')
         meta_lines.append(f'<meta name="vpp-allow-write" content="{"true" if allow_write else "false"}">')
-        if initial_run_id is not None and str(initial_run_id).strip():
-            meta_lines.append(
-                f'<meta name="vpp-initial-run" content="{html.escape(str(initial_run_id).strip(), quote=True)}">'
-            )
+        if safe_initial_run:
+            meta_lines.append(f'<meta name="vpp-initial-run" content="{safe_initial_run}">')
     elif norm_mode == "static-simulator":
         meta_lines.append('<meta name="vpp-gui-mode" content="static-simulator">')
-        if initial_run_id is not None and str(initial_run_id).strip():
-            meta_lines.append(
-                f'<meta name="vpp-initial-run" content="{html.escape(str(initial_run_id).strip(), quote=True)}">'
-            )
+        if safe_initial_run:
+            meta_lines.append(f'<meta name="vpp-initial-run" content="{safe_initial_run}">')
 
     snapshot_block = ""
     if norm_mode == "static-simulator":
@@ -4472,7 +4805,7 @@ def render_workbench_html(
         safe_snap = _escape_json_for_script_tag(raw_snap)
         snapshot_block = f'<script id="vpp-sim-snapshot" type="application/json">{safe_snap}</script>\n'
 
-    css_body = re.sub(r"\s+", " ", _WORKBENCH_CSS).strip()
+    css_body = _compact_workbench_css(_WORKBENCH_CSS)
     script_body = "\n".join(
         ln.lstrip(" ")
         for ln in _WORKBENCH_JS.replace("__VPP_VERSION__", safe_ver).splitlines()
@@ -4489,7 +4822,36 @@ def render_workbench_html(
     mcp_only_hidden_cls = "" if norm_mode == "mcp" else " vpp-hidden"
     mcp_only_disabled_attr = "" if norm_mode == "mcp" else " disabled"
 
-    body_html = "\n".join(
+    safe_db_display = _sanitize_html_label(db_display)
+    safe_cfg_display = _sanitize_html_label(config_display)
+    mode_bar_html = ""
+    if norm_mode == "loopback":
+        if allow_write:
+            mode_badge_html = (
+                '<span id="vpp-mode-badge" class="vpp-badge vpp-badge-rw" '
+                'title="Local writes enabled via --allow-write with OCC ETag lock">'
+                "Writable Mode (--allow-write)</span>"
+                '<span class="vpp-sub" title="Concurrent-Edit Safety Lock: prevents overwriting external edits to YAML files">'
+                "Local writes enabled (OCC ETag locked)</span>"
+            )
+        else:
+            mode_badge_html = (
+                '<span id="vpp-mode-badge" class="vpp-badge vpp-badge-ro" '
+                'title="Safe exploration: actions copy GitOps YAML without writing local files">'
+                "Read-Only Mode</span>"
+                '<span class="vpp-sub">Actions copy GitOps YAML (no local writes)</span>'
+            )
+        db_text = safe_db_display if safe_db_display else ".vpp.db"
+        cfg_text = safe_cfg_display if safe_cfg_display else "none"
+        mode_bar_html = (
+            '    <div id="vpp-mode-bar" class="vpp-mode-bar">'
+            f"{mode_badge_html}"
+            f'<span id="vpp-db-pill" class="vpp-badge vpp-mono">DB: {db_text}</span>'
+            f'<span id="vpp-cfg-pill" class="vpp-badge vpp-mono">Config: {cfg_text}</span>'
+            "</div>\n"
+        )
+
+    body_html = "".join(
         ln.lstrip(" ")
         for ln in (
             '<main class="vpp-shell">\n'
@@ -4507,6 +4869,7 @@ def render_workbench_html(
         '      <button id="vpp-theme-btn" class="vpp-btn" type="button">Theme</button>\n'
         f'      <button id="vpp-refresh-btn" class="vpp-btn{static_hidden_cls}" type="button"{static_disabled_attr}>Refresh</button>\n'
         "    </div>\n"
+        f"{mode_bar_html}"
         "  </header>\n"
         '  <nav class="vpp-tabs" role="tablist" aria-label="Workbench sections">\n'
         '    <button class="vpp-tab" role="tab" type="button" data-tab="overview" aria-selected="true">1. Overview</button>\n'
@@ -4535,7 +4898,7 @@ def render_workbench_html(
         '      <div id="vpp-triage-readiness" class="vpp-list"></div>\n'
         "    </div>\n"
         '    <div class="vpp-card">\n'
-        '      <div class="vpp-card-head"><span>Pre-KEV Emerging Threat Breakouts</span></div>\n'
+        '      <div class="vpp-card-head"><span title="Early Exploit Velocity Warning: elevated likelihood of imminent active exploitation">Pre-KEV Emerging Threat Breakouts</span></div>\n'
         '      <div id="vpp-prekev-list" class="vpp-list"></div>\n'
         "    </div>\n"
         "  </section>\n"
@@ -4596,10 +4959,10 @@ def render_workbench_html(
         '        <button class="vpp-btn" type="button" data-ffilter="invalidated">Invalidated</button>\n'
         '        <button class="vpp-btn" type="button" data-ffilter="p1">P1</button>\n'
         '        <button class="vpp-btn" type="button" data-ffilter="kev">KEV</button>\n'
-        '        <button class="vpp-btn" type="button" data-ffilter="prekev">Pre-KEV</button>\n'
+        '        <button class="vpp-btn" type="button" data-ffilter="prekev" title="Early Exploit Velocity Warning: elevated likelihood of imminent active exploitation">Pre-KEV</button>\n'
         '        <button class="vpp-btn" type="button" data-ffilter="shadow">Shadow IT</button>\n'
-        '        <button class="vpp-btn" type="button" data-ffilter="track_a">Track A</button>\n'
-        '        <button class="vpp-btn" type="button" data-ffilter="track_b">Track B</button>\n'
+        '        <button class="vpp-btn" type="button" data-ffilter="track_a" title="CVE Threat: known vulnerability tracked by CVE ID">Track A</button>\n'
+        '        <button class="vpp-btn" type="button" data-ffilter="track_b" title="Exposure / Weakness: misconfiguration or non-CVE scanner rule">Track B</button>\n'
         '        <span id="vpp-findings-count" class="vpp-sub"></span>\n'
         '        <button id="vpp-findings-prev" class="vpp-btn" type="button" disabled>Prev</button>\n'
         '        <button id="vpp-findings-next" class="vpp-btn" type="button" disabled>Next</button>\n'
@@ -4781,7 +5144,7 @@ def render_workbench_html(
         '            <label class="vpp-field">Asset IDs (comma-sep)<input id="vpp-trg-assets" class="vpp-input" type="text" placeholder="ast_..."></label>\n'
         '            <label class="vpp-field">Host Collection Workspace<input id="vpp-trg-ws" class="vpp-input" type="text" placeholder="custom_triage_workspace"></label>\n'
         '            <label class="vpp-field">Kit Output Dir<input id="vpp-trg-outdir" class="vpp-input" type="text" placeholder="triage_kits/latest"></label>\n'
-        '            <label class="vpp-field">ML Routing Mode<select id="vpp-trg-ml" class="vpp-select"><option value="active">active</option><option value="shadow">shadow</option><option value="off">off</option></select></label>\n'
+        '            <label class="vpp-field" title="Audit-Only Explanation: ML signal logged for transparency with zero score/SLA impact">ML Routing Mode<select id="vpp-trg-ml" class="vpp-select"><option value="active">active</option><option value="shadow">shadow</option><option value="off">off</option></select></label>\n'
         "          </div>\n"
         '          <div class="vpp-toolbar">\n'
         f'            <button id="vpp-trg-preview-btn" class="vpp-btn{non_loopback_hidden_cls}" type="button"{non_loopback_disabled_attr}>Preview Plan &amp; Playbooks (Read-Only)</button>\n'

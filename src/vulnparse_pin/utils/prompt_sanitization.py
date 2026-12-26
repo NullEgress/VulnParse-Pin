@@ -96,10 +96,13 @@ _AUDIT_COUNTER_KEYS: Tuple[str, ...] = (
     "flagged_injection_markers",
 )
 
-# Explicit Unicode Bidirectional override/isolate/mark code points (also Cf)
+# Explicit Unicode Bidirectional override/isolate/mark and zero-width format code points (also Cf)
 _BIDI_OVERRIDE_CHARS: FrozenSet[str] = frozenset(
     {
         "\u061c",
+        "\u200b",
+        "\u200c",
+        "\u200d",
         "\u200e",
         "\u200f",
         "\u202a",
@@ -111,8 +114,12 @@ _BIDI_OVERRIDE_CHARS: FrozenSet[str] = frozenset(
         "\u2067",
         "\u2068",
         "\u2069",
+        "\ufeff",
     }
 )
+
+_C1_STRING_CONTROL_OPENERS: FrozenSet[str] = frozenset({"\x90", "\x98", "\x9d", "\x9e", "\x9f"})
+_ALL_C1_ESCAPE_OPENERS: FrozenSet[str] = frozenset({"\x90", "\x98", "\x9b", "\x9d", "\x9e", "\x9f"})
 
 # Strictly linear O(N) 7-bit and 8-bit ANSI/VT100 CSI, OSC, DCS/SOS/PM/APC, and ESC matcher.
 # Each quantified body excludes its own opener byte and all parameter/intermediate/final classes
@@ -162,6 +169,169 @@ def _escape_backticks(match: re.Match[str]) -> str:
 
 def _escape_tildes(match: re.Match[str]) -> str:
     return "\\~" * len(match.group(0))
+
+
+def sanitize_terminal_text(
+    value: Any,
+    *,
+    max_chars: Optional[int] = None,
+    multiline: bool = False,
+) -> str:
+    """
+    Linear-time O(N) closed sanitizer for terminal stdout/stderr and persisted governance metadata.
+
+    Strips:
+    - All 7-bit ANSI/VT100 CSI, OSC, DCS, SOS, PM, APC, ESC+intermediate, and 2-byte ESC sequences
+      (including BEL, 7-bit ST ``ESC \\``, 8-bit ST ``0x9c``, or EOF-unterminated control strings).
+    - All 8-bit C1 escape sequences (``0x9b`` CSI, ``0x9d`` OSC, ``0x90`` DCS, ``0x98`` SOS,
+      ``0x9e`` PM, ``0x9f`` APC terminated by ``0x9c``, ``ESC \\``, ``0x07``, another escape opener,
+      or end-of-string).
+    - All remaining C0/DEL/C1 control characters (``0x00..0x1f``, ``0x7f..0x9f``), while preserving
+      ``\\n`` (normalizing ``\\r\\n``/``\\r`` -> ``\\n``) and ``\\t`` when ``multiline=True``, or replacing
+      ``\\r\\n``/``\\r``/``\\n``/``\\t`` with single spaces when ``multiline=False``.
+    - All Unicode ``Cf`` format / BiDi override & isolate characters (``U+202A..U+202E``,
+      ``U+2066..U+2069``, ``U+200B..U+200F``, ``U+061C``, ``U+FEFF``, ``category == "Cf"``) and
+      lone UTF-16 surrogates (``category == "Cs"``).
+    """
+    if max_chars is not None:
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+            raise ValueError(f"max_chars must be a positive integer when provided, got {max_chars!r}.")
+
+    if value is None:
+        return ""
+
+    text = value if isinstance(value, str) else str(value)
+    n = len(text)
+    if n == 0:
+        return ""
+
+    out: List[str] = []
+    i = 0
+    while i < n:
+        ch = text[i]
+        code = ord(ch)
+
+        # Fast-path printable 7-bit ASCII (excluding ESC 0x1b and DEL 0x7f)
+        if 0x20 <= code <= 0x7E:
+            out.append(ch)
+            i += 1
+            continue
+
+        # 7-bit ESC sequences
+        if code == 0x1B:
+            if i + 1 >= n:
+                i += 1
+                continue
+            nxt = text[i + 1]
+            nxt_code = ord(nxt)
+            if nxt == "[":
+                # 7-bit CSI: ESC [ <params 0x30..0x3f>* <intermediates 0x20..0x2f>* <final 0x40..0x7e>?
+                i += 2
+                while i < n and 0x30 <= ord(text[i]) <= 0x3F:
+                    i += 1
+                while i < n and 0x20 <= ord(text[i]) <= 0x2F:
+                    i += 1
+                if i < n and 0x40 <= ord(text[i]) <= 0x7E:
+                    i += 1
+                continue
+            if nxt in ("]", "P", "X", "^", "_"):
+                # 7-bit OSC / DCS / SOS / PM / APC string controls
+                i += 2
+                while i < n:
+                    c_str = text[i]
+                    if c_str == "\x07" or c_str == "\x9c":
+                        i += 1
+                        break
+                    if c_str == "\x1b":
+                        if i + 1 < n and text[i + 1] == "\\":
+                            i += 2
+                        break
+                    if c_str in _ALL_C1_ESCAPE_OPENERS:
+                        break
+                    i += 1
+                continue
+            if 0x20 <= nxt_code <= 0x2F:
+                # ESC + intermediate byte(s) + optional final byte (e.g. ESC ( B, ESC # 8)
+                i += 2
+                while i < n and 0x20 <= ord(text[i]) <= 0x2F:
+                    i += 1
+                if i < n and 0x30 <= ord(text[i]) <= 0x7E:
+                    i += 1
+                continue
+            if 0x30 <= nxt_code <= 0x7E:
+                # 2-byte ESC Fe/Fs/Fp sequence (e.g. ESC c, ESC 7, ESC 8, ESC D, ESC M, ESC =, ESC >)
+                i += 2
+                continue
+            i += 1
+            continue
+
+        # 8-bit C1 CSI (0x9b)
+        if code == 0x9B:
+            i += 1
+            while i < n and 0x30 <= ord(text[i]) <= 0x3F:
+                i += 1
+            while i < n and 0x20 <= ord(text[i]) <= 0x2F:
+                i += 1
+            if i < n and 0x40 <= ord(text[i]) <= 0x7E:
+                i += 1
+            continue
+
+        # 8-bit C1 OSC / DCS / SOS / PM / APC (0x9d, 0x90, 0x98, 0x9e, 0x9f)
+        if ch in _C1_STRING_CONTROL_OPENERS:
+            i += 1
+            while i < n:
+                c_str = text[i]
+                if c_str == "\x07" or c_str == "\x9c":
+                    i += 1
+                    break
+                if c_str == "\x1b":
+                    if i + 1 < n and text[i + 1] == "\\":
+                        i += 2
+                    break
+                if c_str in _ALL_C1_ESCAPE_OPENERS:
+                    break
+                i += 1
+            continue
+
+        # Line breaks and horizontal tabs
+        if code == 0x0D:  # \r (or \r\n)
+            if i + 1 < n and text[i + 1] == "\n":
+                i += 2
+            else:
+                i += 1
+            out.append("\n" if multiline else " ")
+            continue
+        if code == 0x0A:  # \n
+            i += 1
+            out.append("\n" if multiline else " ")
+            continue
+        if code == 0x09:  # \t
+            i += 1
+            out.append("\t" if multiline else " ")
+            continue
+
+        # Remaining C0 (0x00..0x1f) and DEL/C1 (0x7f..0x9f)
+        if code < 0x20 or (0x7F <= code <= 0x9F):
+            i += 1
+            continue
+
+        # Unicode BiDi overrides/isolates/marks, Cf format chars, Zl/Zp line/paragraph separators, and lone surrogates (Cs)
+        if (
+            ch in _BIDI_OVERRIDE_CHARS
+            or code in (0x2028, 0x2029)
+            or (0xD800 <= code <= 0xDFFF)
+            or unicodedata.category(ch) in ("Cf", "Zl", "Zp")
+        ):
+            i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+
+    cleaned = "".join(out)
+    if max_chars is not None and len(cleaned) > max_chars:
+        return cleaned[:max_chars]
+    return cleaned
 
 
 def sanitize_untrusted_text(
@@ -442,5 +612,6 @@ __all__ = [
     "UNTRUSTED_CONTENT_TRUST_TAG",
     "frame_untrusted_payload",
     "sanitize_structured_fields",
+    "sanitize_terminal_text",
     "sanitize_untrusted_text",
 ]

@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import stat
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
-import unicodedata
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 import duckdb
 from jinja2 import (
@@ -198,40 +198,9 @@ def _format_epss_display(epss_score: Optional[float], epss_percentile: Optional[
     return f"N/A / {pct_str}"
 
 
-_ANSI_ESCAPE_RE = re.compile(
-    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
-    r"|\x1b\[[0-?]*[ -/]*[@-~]"
-    r"|\x1b[PX^_][^\x1b]*(?:\x1b\\|\x07)"
-    r"|\x1b[@-Z\\-_]"
-    r"|\x9b[0-?]*[ -/]*[@-~]"
-)
-_CTRL_NON_NEWLINE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
-_CTRL_ALL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
-
 def _strip_ansi_and_control(value: Any, *, preserve_newlines: bool = False) -> str:
-    """Strip ANSI/OSC terminal escape sequences, Unicode Cf/BiDi format controls, and control characters."""
-    if value is None:
-        return ""
-    s = str(value)
-    s = _ANSI_ESCAPE_RE.sub("", s)
-    if preserve_newlines:
-        s = s.replace("\r\n", "\n").replace("\r", "\n").replace("\u2028", "\n").replace("\u2029", "\n")
-        s = _CTRL_NON_NEWLINE_RE.sub("", s)
-        return "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
-    s = (
-        s.replace("\r\n", " ")
-        .replace("\n", " ")
-        .replace("\r", " ")
-        .replace("\t", " ")
-        .replace("\v", " ")
-        .replace("\f", " ")
-        .replace("\x85", " ")
-        .replace("\u2028", " ")
-        .replace("\u2029", " ")
-    )
-    s = _CTRL_ALL_RE.sub("", s)
-    return "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
+    """Strip 7-bit/8-bit ANSI/OSC/DCS/ESC terminal escape sequences, Unicode Cf/BiDi controls, and C0/C1 controls."""
+    return sanitize_terminal_text(value, multiline=preserve_newlines)
 
 
 def _jinja_finalize(value: Any) -> Any:
@@ -321,6 +290,8 @@ def _validate_template_dir(template_dir: Union[str, Path]) -> Path:
         raise FileNotFoundError(f"Template directory does not exist: {resolved}")
     if not resolved.is_dir():
         raise ValueError(f"Template directory is not a directory: {resolved}")
+    if resolved == resolved.parent:
+        raise ValueError(f"Refusing filesystem root as template directory: {resolved}")
     for child in resolved.iterdir():
         if child.is_symlink():
             raise ValueError(f"Refusing symlink template file: {child}")

@@ -149,6 +149,8 @@ class McpServerConfig:
     enforce_root_read: Optional[bool] = None
     enforce_root_write: bool = True
     mcp_scopes: Optional[FrozenSet[str]] = None
+    workspace_config: Optional[Any] = None
+    workspace_config_path: Optional[Path] = None
 
 
 @dataclass(frozen=True)

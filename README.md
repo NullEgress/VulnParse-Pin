@@ -42,18 +42,32 @@ Runs 100% offline against bundled Nessus, Trivy, Nuclei, Semgrep, and Nmap sampl
 
 ---
 
-## Day-1 Quickstart: Scan → Prioritize → Patch & Verify
+## Day-1 Quickstart: Initialize → Scan → Prioritize → Patch & Verify
 
-No config file, server, or API key needed—VulnParse-Pin auto-detects scanner formats into a local .vpp.db workspace with shipped CISA KEV, FIRST EPSS, and SSVC defaults.
+Start with zero config, or run `vpp init` once to save safe workspace defaults in `vpp.toml` (with `assets.d/` and `decisions.d/` starter overlays) so daily commands need fewer flags. VulnParse-Pin auto-detects scanner formats into a local `.vpp.db` workspace with shipped CISA KEV, FIRST EPSS, and SSVC defaults.
 
 ```bash
+vpp init                                                      # Optional: save workspace defaults to vpp.toml
+vpp config show                                               # Check active values (CLI > vpp.toml > default)
 vpp scan trivy.sarif nessus.nessus openvas.xml                # 1. Ingest & deduplicate exports
-vpp gui                                                       # 2. Triage in browser (or: vpp ui)
-vpp export --format dossier-html --output out/dossier.html    # 3. Export patch plan & proof
+vpp gui                                                       # 2. Triage in browser (or: vpp ui over SSH)
+vpp export --format dossier-html --output out/dossier.html    # 3. Export patch plan & proof (defaults from vpp.toml)
+vpp defer                                                     # 4. Interactive deferral wizard (CI fails fast with exit 2)
 vpp diff                                                      #    Prove fixes closed on next scan
 ```
 
-Supports SARIF 2.1.0 (Trivy, Grype, Semgrep, OpenGrep, CodeQL, Snyk, Syft), Nessus, Qualys, OpenVAS, Nuclei, Nmap, and AWS, Google Cloud, and Azure OCSF feeds.
+Pass `--config <path>` to pick a specific `vpp.toml`, or `--no-config` to bypass workspace discovery on any command.
+
+### Choose the Right Interface (4 Surfaces)
+
+| Interface | Best For | Install Requirement |
+| --- | --- | --- |
+| **`vpp gui`** *(default interactive)* | Day-to-day visual triage, simulations, Shadow IT tagging, and forensic triage in a local browser | Included in core install (zero extra dependencies) |
+| **`vpp ui`** | Terminal triage over SSH or headless sessions | Optional extra: `vulnparse-pin[ui]` (`textual`, `rich`) |
+| **`vpp` CLI** *(16 subcommands)* | CI/CD gates, scripts, scheduled drift checks, and air-gapped automation | Included in core install |
+| **`vpp mcp`** | Scoped AI coding and IDE agents (read-only by default) | Included in core install (zero external MCP SDK) |
+
+Supports SARIF 2.1.0 (Trivy, Grype, Semgrep, OpenGrep, CodeQL, Snyk, Syft), Nessus, Qualys, OpenVAS, Nuclei, Nmap, and AWS, Google Cloud, and Azure OCSF feeds. See [Usage](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/documentation/docs/Usage.md) for the grouped 3-tier `vpp --help` command list and [Configs](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/documentation/docs/Configs.md) for `vpp.toml` safety rules.
 
 ---
 
@@ -221,7 +235,8 @@ Reports: [v2.2 Validation Reports](https://github.com/QT-Ashley/VulnParse-Pin/tr
 - **Native VEX Governance:** Apply OpenVEX and CycloneDX statements to suppress non-applicable findings while fail-closed safety overrides ensure active exploitation is never hidden.
 - **Automated CISA BOD 26-04 3-Day Forensic Triage:** Generate pre-patch collection kits across 7 built-in playbooks with read-only PowerShell and POSIX collection scripts, offline IOC checks, and tamper-evident signed evidence bundles.
 - **Closed-Loop Remediation Handoffs & CI Gates:** Export prompt-sanitized pull-request handoff bundles, simulate patch impact offline, verify closure automatically on follow-up scans, and fail CI on new KEVs or stale waivers.
-- **Hardened MCP Server & 8-Tab Browser Workbench:** Triage findings, run what-if simulations, promote Shadow IT hosts, copy GitOps fragments, and inspect forensic kits locally via the built-in browser GUI or least-privilege MCP server.
+- **Hardened MCP Server & 8-Tab Browser Workbench:** Triage findings, run what-if simulations, promote Shadow IT hosts, copy GitOps fragments, and inspect forensic kits locally via the built-in browser GUI (`Read-Only Mode` / `Writable Mode (--allow-write)` header, plain-English glossary tooltips, and non-destructive `409 Conflict` reload banner) or least-privilege MCP server.
+- **Day-2 Workspace Defaults & Clear Diagnostics:** Save non-privileged project defaults with `vpp init` (`vpp.toml`), inspect precedence via `vpp config show`, defer findings interactively on a TTY with `vpp defer` (printing a reproducible CLI command, while CI exits immediately with code `2`), check feed age and recovery steps via `vpp intel status`, and get exact `VPP_*` fix commands whenever a fail-closed guardrail triggers.
 
 VulnParse-Pin evaluates **network and operational reachability** using open ports, asset exposure rules, and VEX context—not source-code call-graph reachability or kernel runtime tracing.
 

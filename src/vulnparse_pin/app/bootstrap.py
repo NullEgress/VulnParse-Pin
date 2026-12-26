@@ -39,6 +39,19 @@ from vulnparse_pin.utils.nvdcacher import NVDFeedCache, nvd_policy_from_config
 from vulnparse_pin.app.runtime_helpers import _require, build_feed_cache_policy, build_run_log, load_score_policy
 
 
+def _sanitize_bootstrap_text(
+    value: Any,
+    *,
+    max_chars: Optional[int] = None,
+    multiline: bool = False,
+) -> str:
+    if value is None:
+        return ""
+    from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
+
+    return sanitize_terminal_text(value, max_chars=max_chars, multiline=multiline)
+
+
 @dataclass(frozen=True)
 class RuntimeBootstrapState:
     paths: AppPaths
@@ -61,6 +74,8 @@ class RuntimeBootstrapState:
     passOrchestrator: PassRunner
     config_bundle: Optional[RuntimeConfigBundle] = None
     debug_path_policy_only: bool = False
+    workspace_config: Optional[Any] = None
+    workspace_config_path: Optional[Path] = None
 
 
 def build_pfh(paths: AppPaths, logger: Any, args: Any) -> PermFileHandler:
@@ -297,9 +312,19 @@ def initialize_runtime(
     quiet_banner: Optional[bool] = None,
     paths_override: Optional[AppPaths] = None,
 ) -> RuntimeBootstrapState:
-    paths = paths_override or AppPaths.resolve(portable=getattr(args, "portable", None))
+    paths = paths_override or AppPaths.resolve(
+        portable=getattr(args, "portable", None),
+        cache_dir_override=getattr(args, "intel_cache_dir", None),
+    )
     log_level = str(getattr(args, "log_level", "INFO") or "INFO")
     debug_only = bool(getattr(args, "debug_path_policy", False))
+    ws_cfg_obj = getattr(args, "_workspace_config", None)
+    raw_ws_cfg_path = getattr(args, "_workspace_config_path", None)
+    ws_cfg_path: Optional[Path] = (
+        Path(raw_ws_cfg_path)
+        if raw_ws_cfg_path is not None and str(raw_ws_cfg_path).strip()
+        else None
+    )
 
     FEED_SPECS = {
         "epss": FeedSpec(key="epss", filename="epss_cache.csv", label="EPSS"),
@@ -310,7 +335,8 @@ def initialize_runtime(
     if debug_only:
         logger: Any = _StderrOnlyLogger(log_level=log_level)
         pfh = build_pfh(paths, logger, args)
-        logger.print_info(f"\n{pfh.describe_policy()}", label="Path Policy")
+        safe_policy = _sanitize_bootstrap_text(pfh.describe_policy(), multiline=True)
+        logger.print_info(f"\n{safe_policy}", label="Path Policy")
         ctx = RunContext(paths=paths, pfh=pfh, logger=logger, services=None)
         feed_cache = FeedCacheManager(
             cache_dir=paths.cache_dir,
@@ -341,6 +367,8 @@ def initialize_runtime(
             passOrchestrator=PassRunner([]),
             config_bundle=None,
             debug_path_policy_only=True,
+            workspace_config=ws_cfg_obj,
+            workspace_config_path=ws_cfg_path,
         )
 
     is_readonly = _is_readonly_subcommand(args)
@@ -519,27 +547,41 @@ def initialize_runtime(
 
     if not suppress_banner:
         logger.phase("Initialization")
-        logger.print_info(f"Using config: {cfg_yaml_path.name}", label="Global Config")
-        logger.print_info(f"Using scoring config: {cfg_score_path.name}", label="Scoring Weight Config")
-        logger.print_info(f"Using TopN Pass Config: {cfg_topn_path.name}", label="TopN Pass Config")
+        logger.print_info(
+            f"Using config: {_sanitize_bootstrap_text(cfg_yaml_path.name)}",
+            label="Global Config",
+        )
+        logger.print_info(
+            f"Using scoring config: {_sanitize_bootstrap_text(cfg_score_path.name)}",
+            label="Scoring Weight Config",
+        )
+        logger.print_info(
+            f"Using TopN Pass Config: {_sanitize_bootstrap_text(cfg_topn_path.name)}",
+            label="TopN Pass Config",
+        )
         enrichment_cfg = cfg_yaml.get("enrichment", {}) if isinstance(cfg_yaml, dict) else {}
         ghsa_source = getattr(args, "ghsa", None)
         confidence_cfg = enrichment_cfg.get("confidence") if isinstance(enrichment_cfg, dict) else None
         if isinstance(confidence_cfg, dict):
-            model_version = confidence_cfg.get("model_version", "v1")
-            base_scanner = confidence_cfg.get("base_scanner", 35)
-            max_score = confidence_cfg.get("max_score", 100)
-            weights = confidence_cfg.get("weights", {})
+            model_version = _sanitize_bootstrap_text(confidence_cfg.get("model_version", "v1"))
+            base_scanner = _sanitize_bootstrap_text(confidence_cfg.get("base_scanner", 35))
+            max_score = _sanitize_bootstrap_text(confidence_cfg.get("max_score", 100))
+            weights = _sanitize_bootstrap_text(confidence_cfg.get("weights", {}))
             logger.print_info(
                 f"Confidence model={model_version}; base_scanner={base_scanner}; max_score={max_score}; "
                 f"weights={weights}",
                 label="Enrichment Confidence",
             )
+        safe_ghsa = _sanitize_bootstrap_text(ghsa_source, max_chars=512) if ghsa_source else "disabled"
         logger.print_info(
-            f"GHSA source: {ghsa_source if ghsa_source else 'disabled'}",
+            f"GHSA source: {safe_ghsa}",
             label="GHSA Config",
         )
-        logger.debug("\n%s", pfh.describe_policy(), extra={"vp_label": "PFH Policy"})
+        logger.debug(
+            "\n%s",
+            _sanitize_bootstrap_text(pfh.describe_policy(), multiline=True),
+            extra={"vp_label": "PFH Policy"},
+        )
 
     summary_cfg = cfg_yaml.get("summary", {}) if isinstance(cfg_yaml, dict) else {}
     summary_top_n = int(summary_cfg.get("top_n_findings", 20))
@@ -576,4 +618,6 @@ def initialize_runtime(
         passOrchestrator=passOrchestrator,
         config_bundle=config_bundle,
         debug_path_policy_only=debug_only,
+        workspace_config=ws_cfg_obj,
+        workspace_config_path=ws_cfg_path,
     )

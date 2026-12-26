@@ -89,7 +89,7 @@ For legacy callers using `ScanResult` directly in memory (`src/vulnparse_pin/app
 4. `TopN@1.0` (`TopNPass`)
 5. `Summary@1.0` (`SummaryPass`)
 
-All 14 **v2.2.0** CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`) operate over `.vpp.db` and `run_v2_duckdb_pipeline()` (plus the `src/vulnparse_pin/triage/` kit/evidence pipeline for `vpp triage`) rather than the legacy in-memory `ScanResult` chain.
+All 16 **v2.2.0** CLI subcommands (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`) operate over `.vpp.db` and `run_v2_duckdb_pipeline()` (plus the `src/vulnparse_pin/triage/` kit/evidence pipeline for `vpp triage` and stdlib `vpp.toml` helpers for `vpp init`/`vpp config`) rather than the legacy in-memory `ScanResult` chain.
 
 ## Data flow guarantees
 

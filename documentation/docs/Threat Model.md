@@ -6,7 +6,7 @@ This threat model defines the **v2.2.0** (`Apache-2.0`) attack surfaces, trust b
 
 In scope:
 
-- Local workstation, container, Kubernetes/systemd, and CI/CD execution across all 14 subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`)
+- Local workstation, container, Kubernetes/systemd, and CI/CD execution across all 16 subcommands (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`)
 - Streaming ingestion of untrusted scanner files (XML, SARIF 2.1.0, OCSF `.json`/`.jsonl`/`.gz`, JSONL, CSV, JSON), VEX documents (`--vex` OpenVEX v0.2.0 / CycloneDX 1.5/1.6), offline CMDB/cloud inventory exports (`netbox-json`, `netbox-csv`, `aws-ec2`, `gcp-compute`, `azure-vm`, `servicenow-json`, `qualys-asset-xml`, `qualys-asset-json`, `crowdstrike-hosts-json`, `csv`, `nmap-xml`), and BOD 26-04 forensic triage kits/archives (`vpp triage`)
 - Persistent 17-table DuckDB `.vpp.db` workspace and `.wal`/`.tmp` sidecars
 - Threat-intelligence feed retrieval (`FeedCacheManager`, pinned-IP HTTPS refresh) and 6 SQLite indexes (`nvd`, `epss`, `kev`, `ghsa`, `osv`, `vulncheck_euvd`)

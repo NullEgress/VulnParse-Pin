@@ -22,7 +22,9 @@ from pathlib import Path
 import re
 import secrets
 import stat
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+import sys
+from types import SimpleNamespace
+from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple, Union
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
@@ -31,14 +33,17 @@ from ruamel.yaml import YAML, YAMLError
 from vulnparse_pin import __version__
 from vulnparse_pin.app.output import _append_rechained_ledger_events_to_db
 from vulnparse_pin.cli.errors import VppError
+from vulnparse_pin.core.apppaths import AppPaths
 from vulnparse_pin.core.assets_context import (
     MAX_YAML_OVERLAY_DIR_BYTES,
     AssetContextMatcher,
     DecisionsRegistry,
+    _norm_path_for_compare,
     _to_json_compatible,
     _validate_against_schema,
     assert_decision_target_not_protected,
     atomic_write_yaml_bytes,
+    collect_workspace_config_protected_targets,
     compute_yaml_target_sha256,
     discover_yaml_overlay_files,
     locked_yaml_file,
@@ -54,6 +59,7 @@ from vulnparse_pin.core.classes.decision_reasons import DecisionReasonCodes
 from vulnparse_pin.core.classes.execution_manifest import LedgerService
 from vulnparse_pin.app.runtime_helpers import validate_uncreated_ancestor
 from vulnparse_pin.core.deferral_tx import (
+    ABSENT_OCC_SENTINEL,
     DeferralOccConflictError,
     DeferralTxRequest,
     _cleanup_new_lock_and_dirs_on_error,
@@ -63,6 +69,7 @@ from vulnparse_pin.core.deferral_tx import (
     rollback_yaml_file_safely,
     snapshot_db_run_state,
 )
+from vulnparse_pin.core.diagnostics import diag_occ_conflict
 from vulnparse_pin.core.diff_engine import DiffEngine, NoBaselineRunError
 from vulnparse_pin.core.handoff import (
     _BUNDLE_FILENAMES,
@@ -98,7 +105,11 @@ from vulnparse_pin.mcp.tools import (
 )
 from vulnparse_pin.mcp.ui_app import render_workbench_html
 from vulnparse_pin.ui.gui_triage_handlers import GuiTriageHandlersMixin
-from vulnparse_pin.storage.db import _check_no_symlinks_or_loops
+from vulnparse_pin.storage.db import (
+    _check_no_symlinks_or_loops,
+    _dir_fd_supported,
+    open_dir_pinned_nofollow,
+)
 from vulnparse_pin.storage.repositories import (
     _table_columns,
     _table_exists,
@@ -118,11 +129,14 @@ from vulnparse_pin.utils.http_hardening import (
     BoundedThreadingHTTPServer,
     HardenedLocalHttpHandlerBase,
     HttpSecurityPolicy,
+    _redact_http_error_message,
+    _redact_http_error_payload,
     build_http_security_policy,
     exceeds_json_depth,
     normalize_host_literal as _normalize_host_literal,
     safe_finite_nonneg,
 )
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 _GUI_LOGGER = logging.getLogger("vulnparse_pin.ui.gui_server")
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -147,6 +161,15 @@ _RUN_DEFAULTED_MCP_METHODS = frozenset({
     "vpp_remediation_plan",
     "vpp_simulate_remediation",
     "vpp_list_triage_runs",
+})
+
+_MUTATING_RPC_METHODS: FrozenSet[str] = frozenset({
+    "gui_propose_deferral",
+    "gui_promote_shadow_asset",
+    "gui_create_handoff",
+    "gui_create_triage_plan",
+    "gui_pack_triage_evidence",
+    "gui_verify_triage_bundle",
 })
 
 _GUI_EXPORT_FORMATS: Dict[str, Tuple[str, str]] = {
@@ -185,6 +208,28 @@ class GuiServerConfig:
     forbid_symlinks_write: bool = True
     enforce_root_read: Optional[bool] = None
     enforce_root_write: bool = True
+    workspace_config: Optional[Any] = None
+    workspace_config_path: Optional[Path] = None
+
+
+def _safe_display_basename(path_val: Optional[Path | str]) -> Optional[str]:
+    """Return a sanitized basename-only display label (strips both / and \\ directory prefixes)."""
+    if path_val is None:
+        return None
+    raw = sanitize_terminal_text(str(path_val), multiline=False).strip()
+    if not raw:
+        return None
+    trimmed = raw.rstrip("/\\")
+    if not trimmed:
+        return None
+    parts = [seg for seg in re.split(r"[\\/]", trimmed) if seg]
+    if not parts:
+        return None
+    base = parts[-1].strip()
+    if not base or base in (".", "..") or re.fullmatch(r"[A-Za-z]:", base):
+        return None
+    cleaned = sanitize_terminal_text(base, max_chars=96, multiline=False).strip()
+    return cleaned or None
 
 
 class _NonFiniteJsonError(ValueError):
@@ -192,11 +237,20 @@ class _NonFiniteJsonError(ValueError):
 
 
 class OccConflictError(Exception):
-    """Raised when an optimistic concurrency check (expected SHA-256 / If-Match) fails."""
+    """Raised when an optimistic concurrency check (expected SHA-256 / If-Match / If-None-Match) fails."""
 
-    def __init__(self, message: str, *, current_sha256: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        expected_sha256: Optional[str] = None,
+        current_sha256: Optional[str] = None,
+        diagnostic: Optional[Dict[str, Any]] = None,
+    ) -> None:
         super().__init__(message)
+        self.expected_sha256 = expected_sha256
         self.current_sha256 = current_sha256
+        self.diagnostic = dict(diagnostic) if diagnostic is not None else None
 
 
 def _normalize_sha256_token(raw: str) -> str:
@@ -207,8 +261,25 @@ def _normalize_sha256_token(raw: str) -> str:
     return f"sha256:{s.lower()}" if s else ""
 
 
+def _normalize_occ_expectation(raw: Any, *, field_name: str) -> str:
+    """Validate and normalize an OCC expectation token (`sha256:<64hex>` or `'absent'`)."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"'{field_name}' must be a non-empty SHA-256 string when provided.")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError(f"'{field_name}' contains invalid control characters.")
+    cleaned = raw.strip()
+    if cleaned.lower() == ABSENT_OCC_SENTINEL:
+        return ABSENT_OCC_SENTINEL
+    norm = _normalize_sha256_token(cleaned)
+    if not norm or not _OCC_SHA256_HEX_RE.fullmatch(norm[7:]):
+        raise ValueError(
+            f"'{field_name}' must be a 64-character hex SHA-256 digest (optional 'sha256:' prefix) or 'absent'."
+        )
+    return norm
+
+
 def _parse_if_match_header(raw_val: Optional[str]) -> Optional[str]:
-    """Parse an HTTP `If-Match` entity-tag header fail-closed, stripping weak `W/` prefix and quotes."""
+    """Parse an HTTP `If-Match` entity-tag header fail-closed (RFC 9110 strong comparison; rejects weak `W/` and `*`)."""
     if raw_val is None:
         return None
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_val):
@@ -220,8 +291,10 @@ def _parse_if_match_header(raw_val: Optional[str]) -> Optional[str]:
         raise ValueError("Invalid If-Match header: multiple entity tags are not supported.")
     if s == chr(42):
         raise ValueError("Invalid If-Match header: wildcard entity tag is not permitted.")
-    if s.startswith("W/"):
-        s = s[2:].strip()
+    if s.startswith(("W/", "w/")):
+        raise ValueError(
+            "Invalid If-Match header: weak entity tags ('W/') are not permitted for write preconditions."
+        )
     if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
         s = s[1:-1].strip()
     if not s or '"' in s or s == chr(42) or any(ch.isspace() for ch in s):
@@ -229,24 +302,29 @@ def _parse_if_match_header(raw_val: Optional[str]) -> Optional[str]:
     return s
 
 
+def _parse_if_none_match_header(raw_val: Optional[str]) -> Optional[str]:
+    """Parse an HTTP `If-None-Match` header fail-closed; only `*` (absent-target create precondition) is supported."""
+    if raw_val is None:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_val):
+        raise ValueError("Invalid If-None-Match header: control characters are not permitted.")
+    s = raw_val.strip()
+    if s == chr(42):
+        return ABSENT_OCC_SENTINEL
+    raise ValueError(
+        "Invalid If-None-Match header: only wildcard asterisk is supported for create-only preconditions."
+    )
+
+
 def _extract_expected_sha256(args: Dict[str, Any], *, specific_key: str) -> Optional[str]:
-    """Extract and strictly validate optional OCC expected SHA-256 parameters."""
+    """Extract and strictly validate optional OCC expected SHA-256 (or `'absent'`) parameters."""
     raw_specific = args.get(specific_key)
     raw_generic = args.get("expected_sha256")
     vals: List[str] = []
     for key_name, raw in ((specific_key, raw_specific), ("expected_sha256", raw_generic)):
         if raw is None:
             continue
-        if not isinstance(raw, str) or not raw.strip():
-            raise ValueError(f"'{key_name}' must be a non-empty SHA-256 string when provided.")
-        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-            raise ValueError(f"'{key_name}' contains invalid control characters.")
-        norm = _normalize_sha256_token(raw)
-        if not norm or not _OCC_SHA256_HEX_RE.fullmatch(norm[7:]):
-            raise ValueError(
-                f"'{key_name}' must be a 64-character hex SHA-256 digest (optional 'sha256:' prefix)."
-            )
-        vals.append(norm)
+        vals.append(_normalize_occ_expectation(raw, field_name=key_name))
     if len(vals) == 2 and not hmac.compare_digest(vals[0], vals[1]):
         raise ValueError(f"Conflicting OCC digests provided in '{specific_key}' and 'expected_sha256'.")
     return vals[0] if vals else None
@@ -1324,8 +1402,32 @@ class VppGuiApp(GuiTriageHandlersMixin):
 
     def __init__(self, config: GuiServerConfig) -> None:
         self.config = config
-        if config.template_dir is not None and config.forbid_symlinks_read:
-            _check_no_symlinks_or_loops(Path(config.template_dir).expanduser(), label="Template Directory")
+        if config.template_dir is not None:
+            raw_tpl = Path(config.template_dir).expanduser()
+            if config.forbid_symlinks_read:
+                _check_no_symlinks_or_loops(raw_tpl, label="Template Directory")
+            st_tpl = _safe_lstat_optional(raw_tpl, label="Template Directory")
+            if st_tpl is None:
+                raise FilePathError(f"Template directory does not exist: {raw_tpl.name}")
+            if stat.S_ISLNK(st_tpl.st_mode):
+                if config.forbid_symlinks_read:
+                    raise FilePathError(f"Refusing symlink Template Directory: {raw_tpl.name}")
+                try:
+                    st_tpl = os.stat(raw_tpl)
+                except OSError as exc:
+                    raise FilePathError(
+                        f"Template directory symlink target cannot be accessed: {raw_tpl.name}"
+                    ) from exc
+            if not stat.S_ISDIR(st_tpl.st_mode):
+                raise FilePathError(f"Template directory is not a directory: {raw_tpl.name}")
+            if config.forbid_symlinks_read and _dir_fd_supported(os.open):
+                dir_fd = open_dir_pinned_nofollow(
+                    raw_tpl, label="Template Directory", error_cls=FilePathError
+                )
+                os.close(dir_fd)
+            resolved_tpl = raw_tpl.resolve(strict=True)
+            if resolved_tpl == resolved_tpl.parent:
+                raise FilePathError("Refusing filesystem root as Template Directory.")
 
         mcp_cfg = McpServerConfig(
             db_path=Path(config.db_path),
@@ -1339,6 +1441,10 @@ class VppGuiApp(GuiTriageHandlersMixin):
             forbid_symlinks_write=bool(config.forbid_symlinks_write),
             enforce_root_read=config.enforce_root_read,
             enforce_root_write=bool(config.enforce_root_write),
+            workspace_config=config.workspace_config,
+            workspace_config_path=(
+                Path(config.workspace_config_path) if config.workspace_config_path is not None else None
+            ),
         )
         self.dispatcher = McpToolDispatcher(mcp_cfg)
         self.pfh = self.dispatcher.pfh
@@ -1367,6 +1473,8 @@ class VppGuiApp(GuiTriageHandlersMixin):
             if tool_res.get("isError") is True:
                 sc = tool_res.get("structuredContent") or {}
                 err_text = sc.get("error") or "Tool returned an error."
+                if sc.get("error_type") == "FilePermissionError":
+                    raise FilePermissionError(str(err_text))
                 raise ValueError(str(err_text))
             sc = tool_res.get("structuredContent")
             return dict(sc) if isinstance(sc, dict) else {}
@@ -1925,7 +2033,9 @@ class VppGuiApp(GuiTriageHandlersMixin):
                     eff_reg = self._load_effective_decisions_registry()
                     try:
                         diff_report = DiffEngine(db, decisions_registry=eff_reg).compare(
-                            target_run_id=run_id, persist=False
+                            target_run_id=run_id,
+                            persist=False,
+                            db_path_hint=self.dispatcher._mcp_diff_db_hint(),
                         )
                     except NoBaselineRunError:
                         diff_report = None
@@ -2179,7 +2289,7 @@ class VppGuiApp(GuiTriageHandlersMixin):
         if asset_pattern is not None:
             if not isinstance(asset_pattern, str) or not asset_pattern.strip():
                 raise ValueError("'asset_pattern' must be a non-empty string when provided.")
-            clean_asset_pattern = _strip_ansi_fallback(asset_pattern).strip()
+            clean_asset_pattern = sanitize_terminal_text(asset_pattern, multiline=False).strip()
             if not clean_asset_pattern:
                 raise ValueError("'asset_pattern' must be a non-empty string when provided.")
 
@@ -2187,7 +2297,7 @@ class VppGuiApp(GuiTriageHandlersMixin):
         if asset_id is not None:
             if not isinstance(asset_id, str) or not asset_id.strip():
                 raise ValueError("'asset_id' must be a non-empty string when provided.")
-            clean_asset_id = _strip_ansi_fallback(asset_id).strip()
+            clean_asset_id = sanitize_terminal_text(asset_id, multiline=False).strip()
             if not clean_asset_id:
                 raise ValueError("'asset_id' must be a non-empty string when provided.")
 
@@ -2213,15 +2323,26 @@ class VppGuiApp(GuiTriageHandlersMixin):
         if raw_created is not None:
             if not isinstance(raw_created, str) or not raw_created.strip():
                 raise ValueError("'created_at' must be a non-empty string when provided.")
-            created_str = _strip_ansi_fallback(raw_created).strip()
+            created_str = sanitize_terminal_text(raw_created, multiline=False).strip()
         else:
             created_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
+        clean_cve_or_rule_id = sanitize_terminal_text(cve_or_rule_id, multiline=False).strip()
+        clean_rationale = sanitize_terminal_text(rationale, multiline=True).strip()
+        clean_owner = sanitize_terminal_text(owner, multiline=False).strip()
+        for field_name, clean_val in (
+            ("cve_or_rule_id", clean_cve_or_rule_id),
+            ("rationale", clean_rationale),
+            ("owner", clean_owner),
+        ):
+            if not clean_val:
+                raise ValueError(f"'{field_name}' is required and must be a non-empty string.")
+
         entry: Dict[str, Any] = {
-            "cve_or_rule_id": _strip_ansi_fallback(cve_or_rule_id).strip(),
+            "cve_or_rule_id": clean_cve_or_rule_id,
             "status": status_norm,
-            "rationale": _strip_ansi_fallback(rationale).strip(),
-            "owner": _strip_ansi_fallback(owner).strip(),
+            "rationale": clean_rationale,
+            "owner": clean_owner,
             "created_at": created_str,
             "expires_at": expires_str,
             "assumptions": assumptions,
@@ -2283,7 +2404,9 @@ class VppGuiApp(GuiTriageHandlersMixin):
         if not isinstance(write_bundle, bool):
             raise ValueError("'write_bundle' must be a boolean.")
 
-        protected_paths, protected_dirs = self._gui_triage_protected_sets()
+        protected_paths, protected_dirs = self._gui_triage_protected_sets(
+            include_workspace_decisions=True,
+        )
         if self.config.workspace_root is not None:
             ws_res = Path(self.config.workspace_root).expanduser().resolve(strict=False)
             protected_dirs.add(ws_res / "assets.d")
@@ -2359,26 +2482,66 @@ class VppGuiApp(GuiTriageHandlersMixin):
                                     f"Expected directory for agent PR bundle directory, found non-directory: {bundle_target}"
                                 )
                         resolved_bundle = bundle_target.resolve(strict=False)
-                        if any(
-                            anc.name.lower() in ("assets.d", "decisions.d")
-                            for anc in (resolved_bundle, *resolved_bundle.parents)
-                        ):
-                            raise ValueError(
-                                f"Refusing to use protected overlay directory as bundle_dir: {bundle_target}"
-                            )
-                        if resolved_bundle in protected_paths or any(
-                            resolved_bundle == pdir or pdir in resolved_bundle.parents
-                            for pdir in protected_dirs
-                        ):
-                            raise ValueError(
-                                f"Refusing to use protected workspace path as bundle_dir: {bundle_target}"
-                            )
-                        for fname in ("handoff.json", "PR_BRIEF.md", "CHECKLIST.md", "SHA256SUMS"):
-                            target_file = (resolved_bundle / fname).resolve(strict=False)
-                            if target_file in protected_paths:
-                                raise ValueError(
-                                    f"Refusing to overwrite protected workspace file via bundle_dir: {target_file}"
+                        norm_abs_bundle = Path(os.path.normpath(os.path.abspath(str(bundle_target))))
+                        norm_protected_paths = {_norm_path_for_compare(p) for p in protected_paths}
+                        norm_protected_dirs = {_norm_path_for_compare(d) for d in protected_dirs}
+
+                        for cand_bundle in (resolved_bundle, norm_abs_bundle):
+                            cand_bundle_cmp = _norm_path_for_compare(cand_bundle)
+                            if any(
+                                anc.name.lower() in ("assets.d", "decisions.d")
+                                for anc in (cand_bundle, *cand_bundle.parents)
+                            ):
+                                raise FilePathError(
+                                    f"Refusing to use protected overlay directory as bundle_dir: {bundle_target}"
                                 )
+                            if (
+                                any(
+                                    _norm_path_for_compare(anc) in norm_protected_paths
+                                    or anc.name.lower() == "vpp.toml"
+                                    or anc.suffix.lower() == ".toml"
+                                    for anc in (cand_bundle, *cand_bundle.parents)
+                                )
+                                or any(
+                                    cand_bundle_cmp == pp_cmp
+                                    or cand_bundle_cmp.is_relative_to(pp_cmp)
+                                    or pp_cmp.is_relative_to(cand_bundle_cmp)
+                                    for pp_cmp in norm_protected_paths
+                                )
+                                or any(
+                                    cand_bundle_cmp == pdir_cmp
+                                    or cand_bundle_cmp.is_relative_to(pdir_cmp)
+                                    or pdir_cmp.is_relative_to(cand_bundle_cmp)
+                                    for pdir_cmp in norm_protected_dirs
+                                )
+                            ):
+                                raise FilePathError(
+                                    f"Refusing to use protected workspace path as bundle_dir: {bundle_target}"
+                                )
+                        for fname in ("handoff.json", "PR_BRIEF.md", "CHECKLIST.md", "SHA256SUMS"):
+                            for cand_file in (
+                                (resolved_bundle / fname).resolve(strict=False),
+                                Path(os.path.normpath(os.path.abspath(str(norm_abs_bundle / fname)))),
+                            ):
+                                cand_file_cmp = _norm_path_for_compare(cand_file)
+                                if (
+                                    cand_file_cmp in norm_protected_paths
+                                    or any(
+                                        cand_file_cmp == pp_cmp
+                                        or cand_file_cmp.is_relative_to(pp_cmp)
+                                        or pp_cmp.is_relative_to(cand_file_cmp)
+                                        for pp_cmp in norm_protected_paths
+                                    )
+                                    or any(
+                                        cand_file_cmp == pdir_cmp
+                                        or cand_file_cmp.is_relative_to(pdir_cmp)
+                                        or pdir_cmp.is_relative_to(cand_file_cmp)
+                                        for pdir_cmp in norm_protected_dirs
+                                    )
+                                ):
+                                    raise FilePathError(
+                                        f"Refusing to overwrite protected workspace file via bundle_dir: {cand_file}"
+                                    )
                         if self.pfh.enforce_roots_on_write and self.pfh.allowed_roots:
                             if not any(
                                 resolved_bundle == root or root in resolved_bundle.parents
@@ -2506,6 +2669,15 @@ class VppGuiApp(GuiTriageHandlersMixin):
     # GUI write-gated handlers (require allow_write=True)
     # ------------------------------------------------------------------
 
+    def _assert_not_inside_template_dir(self, target: Path, *, label: str) -> None:
+        """Fail closed if a write target resolves to or inside the configured read-only template_dir."""
+        if self.config.template_dir is None:
+            return
+        tpl_res = Path(self.config.template_dir).expanduser().resolve(strict=False)
+        cand_res = Path(target).expanduser().resolve(strict=False)
+        if cand_res == tpl_res or cand_res.is_relative_to(tpl_res):
+            raise FilePathError(f"Refusing protected template directory for {label}: {target.name}")
+
     def _handle_propose_deferral(self, args: Dict[str, Any]) -> Dict[str, Any]:
         extra = set(args.keys()) - {
             "asset_pattern",
@@ -2544,6 +2716,19 @@ class VppGuiApp(GuiTriageHandlersMixin):
             if not isinstance(val, str) or not val.strip():
                 raise ValueError(f"'{field_name}' is required and must be a non-empty string.")
 
+        clean_asset_pattern = sanitize_terminal_text(asset_pattern, multiline=False).strip()
+        clean_cve_or_rule_id = sanitize_terminal_text(cve_or_rule_id, multiline=False).strip()
+        clean_rationale = sanitize_terminal_text(rationale, multiline=True).strip()
+        clean_owner = sanitize_terminal_text(owner, multiline=False).strip()
+        for field_name, clean_val in (
+            ("asset_pattern", clean_asset_pattern),
+            ("cve_or_rule_id", clean_cve_or_rule_id),
+            ("rationale", clean_rationale),
+            ("owner", clean_owner),
+        ):
+            if not clean_val:
+                raise ValueError(f"'{field_name}' is required and must be a non-empty string.")
+
         status_norm = str(status or "").strip().lower()
         if status_norm not in _ALLOWED_STATUSES:
             raise ValueError(f"'status' must be one of: {', '.join(sorted(_ALLOWED_STATUSES))}.")
@@ -2553,19 +2738,37 @@ class VppGuiApp(GuiTriageHandlersMixin):
         forensic_evidence = _normalize_forensic_evidence_input(args.get("forensic_evidence"))
 
         with self._exec_lock:
+            ws_cfg_obj = getattr(self.config, "workspace_config", None)
+            ws_cfg_path = self.config.workspace_config_path
+            ws_p_paths, ws_p_dirs, ws_root_cfg = collect_workspace_config_protected_targets(
+                ws_cfg_obj,
+                ws_cfg_path,
+                include_output_dir=False,
+            )
+            eff_ws_root = self.config.workspace_root if self.config.workspace_root is not None else ws_root_cfg
+            eff_assets_path = (
+                self.config.assets_path
+                if self.config.assets_path is not None
+                else getattr(ws_cfg_obj, "assets", None)
+            )
             decisions_raw = self.dispatcher._resolve_default_decisions_path()
             _check_no_symlinks_or_loops(decisions_raw, label="Decisions Config")
+            self._assert_not_inside_template_dir(decisions_raw, label="Decisions Config")
             assert_decision_target_not_protected(
                 decisions_raw,
                 label="Decisions Config",
                 allow_dir_target=True,
+                protected_paths=ws_p_paths,
+                protected_dirs=ws_p_dirs,
                 db_path=self.config.db_path,
-                workspace_root=self.config.workspace_root,
-                assets_path=self.config.assets_path,
+                workspace_root=eff_ws_root,
+                assets_path=eff_assets_path,
                 config_dirs=(
                     self.dispatcher._default_config_dir(),
                     self.dispatcher._resolve_active_app_paths().config_dir,
                 ),
+                workspace_config=ws_cfg_obj,
+                workspace_config_path=ws_cfg_path,
             )
             dec_pfh = self.dispatcher._pfh_for_decisions(decisions_raw)
             st_dec = _safe_lstat_optional(decisions_raw, label="Decisions Config")
@@ -2600,23 +2803,40 @@ class VppGuiApp(GuiTriageHandlersMixin):
                 decisions_target = _authorize_uncreated_yaml_file_for_gui(
                     dec_pfh, decisions_raw, label="Decisions Config"
                 )
+            self._assert_not_inside_template_dir(decisions_target, label="Decisions Config")
 
+            safe_dec_label = _safe_display_basename(decisions_target) or "decisions.yaml"
             self.dispatcher._prevalidate_db_run(requested_run, require_runs=False)
-            if expected_sha is not None and _safe_lstat_optional(decisions_target, label="Decisions Config") is None:
+            if (
+                expected_sha is not None
+                and expected_sha != ABSENT_OCC_SENTINEL
+                and _safe_lstat_optional(decisions_target, label="Decisions Config") is None
+            ):
                 raise OccConflictError(
-                    f"Optimistic concurrency conflict on {decisions_target.name}: expected {expected_sha}, "
+                    f"Optimistic concurrency conflict on {safe_dec_label}: expected {expected_sha}, "
                     "current on-disk digest is absent.",
+                    expected_sha256=expected_sha,
                     current_sha256=None,
+                    diagnostic=diag_occ_conflict(
+                        safe_dec_label,
+                        expected_sha256=expected_sha,
+                        current_sha256=None,
+                        surface="gui",
+                    ).to_dict(),
                 )
             bundle, paths = self.dispatcher._resolve_active_config_bundle_and_paths()
 
+            clean_decision_id = sanitize_terminal_text(
+                make_deterministic_decision_id(clean_cve_or_rule_id, clean_asset_pattern),
+                multiline=False,
+            ).strip()
             entry: Dict[str, Any] = {
-                "id": make_deterministic_decision_id(cve_or_rule_id, asset_pattern),
-                "asset_pattern": asset_pattern.strip(),
-                "cve_or_rule_id": cve_or_rule_id.strip(),
+                "id": clean_decision_id,
+                "asset_pattern": clean_asset_pattern,
+                "cve_or_rule_id": clean_cve_or_rule_id,
                 "status": status_norm,
-                "rationale": rationale.strip(),
-                "owner": owner.strip(),
+                "rationale": clean_rationale,
+                "owner": clean_owner,
                 "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
                 "expires_at": expires_str,
                 "assumptions": assumptions,
@@ -2657,10 +2877,29 @@ class VppGuiApp(GuiTriageHandlersMixin):
                         triage_pass_cls=TriageDecisionPass,
                         remediation_pass_cls=RemediationPass,
                         expected_decisions_sha256=expected_sha,
+                        diagnostic_surface="gui",
+                        diagnostic_target=safe_dec_label,
+                        workspace_config=ws_cfg_obj,
+                        workspace_config_path=Path(ws_cfg_path) if ws_cfg_path is not None else None,
+                        assets_path=Path(eff_assets_path) if eff_assets_path is not None else None,
+                        workspace_root=Path(eff_ws_root) if eff_ws_root is not None else None,
+                        protected_paths=ws_p_paths,
+                        protected_dirs=ws_p_dirs,
                     )
                 )
             except DeferralOccConflictError as exc:
-                raise OccConflictError(str(exc), current_sha256=exc.current_sha256) from exc
+                eff_exp = exc.expected_sha256 or expected_sha
+                raise OccConflictError(
+                    str(exc),
+                    expected_sha256=eff_exp,
+                    current_sha256=exc.current_sha256,
+                    diagnostic=diag_occ_conflict(
+                        safe_dec_label,
+                        expected_sha256=eff_exp,
+                        current_sha256=exc.current_sha256,
+                        surface="gui",
+                    ).to_dict(),
+                ) from exc
 
         res_payload: Dict[str, Any] = {
             "decision": tx_result.decision,
@@ -2708,6 +2947,125 @@ class VppGuiApp(GuiTriageHandlersMixin):
                     else (self._default_config_dir() / "assets.yaml")
                 )
             _check_no_symlinks_or_loops(assets_raw, label="Assets Config")
+            self._assert_not_inside_template_dir(assets_raw, label="Assets Config")
+            assets_res_chk = assets_raw.resolve(strict=False)
+            assets_abs_chk = Path(os.path.normpath(os.path.abspath(str(assets_raw))))
+            for cand_assets in (assets_res_chk, assets_abs_chk):
+                if any(
+                    anc.name.lower() in ("vpp.toml", "decisions.d") or anc.suffix.lower() == ".toml"
+                    for anc in (cand_assets, *cand_assets.parents)
+                ):
+                    raise FilePathError(
+                        f"Refusing protected workspace config path for Assets Config: {assets_raw.name}"
+                    )
+            ws_cfg_promote = getattr(self.config, "workspace_config", None)
+            ws_cfg_non_assets = (
+                SimpleNamespace(
+                    config_path=getattr(ws_cfg_promote, "config_path", None),
+                    workspace_root=getattr(ws_cfg_promote, "workspace_root", None),
+                    db=getattr(ws_cfg_promote, "db", None),
+                    assets=None,
+                    vex=getattr(ws_cfg_promote, "vex", ()),
+                    intel_cache_dir=getattr(ws_cfg_promote, "intel_cache_dir", None),
+                    output_dir=getattr(ws_cfg_promote, "output_dir", None),
+                )
+                if ws_cfg_promote is not None
+                else None
+            )
+            ws_promote_paths, ws_promote_dirs, ws_promote_root = collect_workspace_config_protected_targets(
+                ws_cfg_non_assets,
+                self.config.workspace_config_path,
+                include_output_dir=False,
+            )
+            promote_blocked: List[Path] = [*ws_promote_paths, *ws_promote_dirs]
+
+            def _add_promote_blocked(
+                raw_val: Optional[Union[Path, str]],
+                *,
+                anchor_root: Optional[Path] = None,
+            ) -> None:
+                if raw_val is None or not str(raw_val).strip():
+                    return
+                p_exp = Path(str(raw_val)).expanduser()
+                if anchor_root is not None and not p_exp.is_absolute():
+                    p_exp = anchor_root / p_exp
+                promote_blocked.append(Path(os.path.normpath(os.path.abspath(str(p_exp)))))
+                promote_blocked.append(p_exp.resolve(strict=False))
+
+            # Anchor relative workspace_config.decisions against workspace_root (never CWD)
+            raw_ws_dec = getattr(ws_cfg_promote, "decisions", None)
+            dec_anchor = ws_promote_root or (
+                Path(self.config.workspace_root).expanduser().resolve(strict=False)
+                if self.config.workspace_root is not None
+                else None
+            )
+            _add_promote_blocked(raw_ws_dec, anchor_root=dec_anchor)
+
+            # Always protect active CLI/config db_path (+ .wal/.tmp), decisions_path, and config files
+            # even when workspace_config is None or CLI overrides --db/--decisions.
+            db_raw_promote = Path(self.config.db_path).expanduser()
+            for db_cand in (
+                Path(os.path.normpath(os.path.abspath(str(db_raw_promote)))),
+                db_raw_promote.resolve(strict=False),
+            ):
+                _add_promote_blocked(db_cand)
+                _add_promote_blocked(Path(f"{db_cand}.wal"))
+                _add_promote_blocked(Path(f"{db_cand}.tmp"))
+
+            _add_promote_blocked(self.config.decisions_path)
+
+            promote_cfg_dirs: List[Optional[Union[Path, str]]] = [
+                getattr(self.config, "config_dir", None),
+                self._default_config_dir(),
+                db_raw_promote.parent,
+                self.config.workspace_root,
+                ws_promote_root,
+                self.dispatcher._resolve_active_app_paths().config_dir,
+                AppPaths.resolve(portable=bool(getattr(self.config, "portable", False))).config_dir,
+                AppPaths.resolve(portable=True).config_dir,
+            ]
+
+            for base_dir_item in (
+                self._default_config_dir(),
+                db_raw_promote.parent,
+                self.config.workspace_root,
+                ws_promote_root,
+            ):
+                if base_dir_item is None or not str(base_dir_item).strip():
+                    continue
+                b_exp = Path(str(base_dir_item)).expanduser()
+                for b_cand in (
+                    Path(os.path.normpath(os.path.abspath(str(b_exp)))),
+                    b_exp.resolve(strict=False),
+                ):
+                    for dec_name in ("decisions.yaml", "decisions.yml", "decisions.d"):
+                        _add_promote_blocked(b_cand / dec_name)
+
+            for cfg_dir_item in promote_cfg_dirs:
+                if cfg_dir_item is None or not str(cfg_dir_item).strip():
+                    continue
+                c_exp = Path(str(cfg_dir_item)).expanduser()
+                for c_cand in (
+                    Path(os.path.normpath(os.path.abspath(str(c_exp)))),
+                    c_exp.resolve(strict=False),
+                ):
+                    for cfg_name in ("config.yaml", "config.yml", "scoring.json", "tn_triage.json", "vpp.toml"):
+                        _add_promote_blocked(c_cand / cfg_name)
+
+            for cand_assets_cmp in (
+                _norm_path_for_compare(assets_res_chk),
+                _norm_path_for_compare(assets_abs_chk),
+            ):
+                for blocked_p in promote_blocked:
+                    blocked_cmp = _norm_path_for_compare(blocked_p)
+                    if (
+                        cand_assets_cmp == blocked_cmp
+                        or cand_assets_cmp.is_relative_to(blocked_cmp)
+                        or blocked_cmp.is_relative_to(cand_assets_cmp)
+                    ):
+                        raise FilePathError(
+                            f"Refusing protected workspace config path for Assets Config: {assets_raw.name}"
+                        )
             assets_pfh = self.dispatcher._pfh_for_assets(assets_raw)
             assets_is_dir = False
             st_assets = _safe_lstat_optional(assets_raw, label="Assets Config")
@@ -2742,6 +3100,7 @@ class VppGuiApp(GuiTriageHandlersMixin):
                 assets_target = _authorize_uncreated_yaml_file_for_gui(
                     assets_pfh, assets_raw, label="Assets Config"
                 )
+            self._assert_not_inside_template_dir(assets_target, label="Assets Config")
 
             with self.dispatcher._open_db_ro() as probe_db:
                 probe_runs = list_runs(probe_db)
@@ -2762,11 +3121,24 @@ class VppGuiApp(GuiTriageHandlersMixin):
                     ):
                         raise ValueError(f"Asset '{asset_id}' was not found in run '{probe_run_id}'.")
 
-            if expected_sha is not None and _safe_lstat_optional(assets_target, label="Assets Config") is None:
+            safe_assets_label = _safe_display_basename(assets_target) or "assets.yaml"
+            pre_lock_assets_st = _safe_lstat_optional(assets_target, label="Assets Config")
+            if (
+                expected_sha is not None
+                and expected_sha != ABSENT_OCC_SENTINEL
+                and pre_lock_assets_st is None
+            ):
                 raise OccConflictError(
-                    f"Optimistic concurrency conflict on {assets_target.name}: expected {expected_sha}, "
+                    f"Optimistic concurrency conflict on {safe_assets_label}: expected {expected_sha}, "
                     "current on-disk digest is absent.",
+                    expected_sha256=expected_sha,
                     current_sha256=None,
+                    diagnostic=diag_occ_conflict(
+                        safe_assets_label,
+                        expected_sha256=expected_sha,
+                        current_sha256=None,
+                        surface="gui",
+                    ).to_dict(),
                 )
             bundle, paths = self.dispatcher._resolve_active_config_bundle_and_paths()
 
@@ -2778,18 +3150,63 @@ class VppGuiApp(GuiTriageHandlersMixin):
                 is_dir=assets_is_dir,
                 unlink_if_created_on_error=True,
             ) as locked_assets:
-                current_sha256: Optional[str] = None
-                if assets_is_dir or _safe_lstat_optional(locked_assets, label="Assets Config") is not None:
-                    current_sha256 = compute_yaml_target_sha256(
-                        locked_assets, label="Assets Config", pfh=assets_pfh, prefixed=True
-                    )
-
-                if expected_sha is not None:
+                locked_assets_label = _safe_display_basename(locked_assets) or safe_assets_label
+                if expected_sha == ABSENT_OCC_SENTINEL:
+                    if not assets_is_dir:
+                        if _safe_lstat_optional(locked_assets, label="Assets Config") is not None:
+                            cur_sha = compute_yaml_target_sha256(
+                                locked_assets, label="Assets Config", pfh=assets_pfh, prefixed=True
+                            )
+                            raise OccConflictError(
+                                f"Optimistic concurrency conflict on {locked_assets_label}: expected absent, "
+                                f"current on-disk digest is {cur_sha}.",
+                                expected_sha256=ABSENT_OCC_SENTINEL,
+                                current_sha256=cur_sha,
+                                diagnostic=diag_occ_conflict(
+                                    locked_assets_label,
+                                    expected_sha256=ABSENT_OCC_SENTINEL,
+                                    current_sha256=cur_sha,
+                                    surface="gui",
+                                ).to_dict(),
+                            )
+                    else:
+                        _, existing_overlays = discover_yaml_overlay_files(
+                            locked_assets, label="Assets Config", pfh=assets_pfh
+                        )
+                        if existing_overlays:
+                            cur_sha = compute_yaml_target_sha256(
+                                locked_assets, label="Assets Config", pfh=assets_pfh, prefixed=True
+                            )
+                            raise OccConflictError(
+                                f"Optimistic concurrency conflict on {locked_assets_label}: expected absent, "
+                                f"current on-disk digest is {cur_sha}.",
+                                expected_sha256=ABSENT_OCC_SENTINEL,
+                                current_sha256=cur_sha,
+                                diagnostic=diag_occ_conflict(
+                                    locked_assets_label,
+                                    expected_sha256=ABSENT_OCC_SENTINEL,
+                                    current_sha256=cur_sha,
+                                    surface="gui",
+                                ).to_dict(),
+                            )
+                elif expected_sha is not None:
+                    current_sha256: Optional[str] = None
+                    if assets_is_dir or _safe_lstat_optional(locked_assets, label="Assets Config") is not None:
+                        current_sha256 = compute_yaml_target_sha256(
+                            locked_assets, label="Assets Config", pfh=assets_pfh, prefixed=True
+                        )
                     if current_sha256 is None or not hmac.compare_digest(expected_sha, current_sha256):
                         raise OccConflictError(
-                            f"Optimistic concurrency conflict on {locked_assets.name}: expected {expected_sha}, "
+                            f"Optimistic concurrency conflict on {locked_assets_label}: expected {expected_sha}, "
                             f"current on-disk digest is {current_sha256 or 'absent'}.",
+                            expected_sha256=expected_sha,
                             current_sha256=current_sha256,
+                            diagnostic=diag_occ_conflict(
+                                locked_assets_label,
+                                expected_sha256=expected_sha,
+                                current_sha256=current_sha256,
+                                surface="gui",
+                            ).to_dict(),
                         )
 
                 existing_decisions_reg: Optional[DecisionsRegistry] = None
@@ -3228,10 +3645,28 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
 
     require_origin_on_mutating = False
     extra_security_headers = (("Referrer-Policy", "no-referrer"),)
-    extra_single_headers = ("X-VPP-CSRF", "Referer", "If-Match")
+    extra_single_headers = ("X-VPP-CSRF", "Referer", "If-Match", "If-None-Match")
 
     def _format_error_payload(self, status: int, message: str) -> Dict[str, Any]:
         return {"ok": False, "error": str(message)}
+
+    def _require_mutating_origin(self) -> bool:
+        """Require a single allowlisted Origin header on mutating browser requests (REST and /api/rpc)."""
+        ok_origin, origin_val = self._check_single_header("Origin")
+        if not ok_origin:
+            self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: duplicate Origin header.")
+            return False
+        if origin_val is None:
+            self._send_http_error(
+                HTTPStatus.FORBIDDEN,
+                "Forbidden: missing Origin header on mutating browser request.",
+            )
+            return False
+        policy: HttpSecurityPolicy = getattr(self.server, "security_policy")
+        if not policy.check_origin(origin_val):
+            self._send_http_error(HTTPStatus.FORBIDDEN, "Forbidden: untrusted Origin header.")
+            return False
+        return True
 
     def _check_browser_referer_origin(self) -> bool:
         """Fail-closed validation of optional `Referer` header on mutating requests."""
@@ -3282,11 +3717,15 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
         cfg = gui_app.config
 
         if req_path in ("/", "/index.html"):
+            db_display = _safe_display_basename(cfg.db_path)
+            config_display = _safe_display_basename(cfg.workspace_config_path)
             doc = render_workbench_html(
                 mode="loopback",
                 csrf_token=csrf_token,
                 allow_write=bool(cfg.allow_write),
                 initial_run_id=cfg.run_id,
+                db_display=db_display,
+                config_display=config_display,
             )
             self._send_bytes(
                 int(HTTPStatus.OK),
@@ -3297,15 +3736,16 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
             return
 
         if req_path == "/healthz":
-            self._send_json_obj(
-                int(HTTPStatus.OK),
-                {
-                    "status": "ok",
-                    "mode": "gui",
-                    "version": __version__,
-                    "allow_write": bool(cfg.allow_write),
-                },
-            )
+            config_display = _safe_display_basename(cfg.workspace_config_path)
+            health_payload: Dict[str, Any] = {
+                "status": "ok",
+                "mode": "gui",
+                "version": __version__,
+                "allow_write": bool(cfg.allow_write),
+            }
+            if config_display is not None:
+                health_payload["workspace_config"] = config_display
+            self._send_json_obj(int(HTTPStatus.OK), health_payload)
             return
 
         if req_path == "/api/triage-runs":
@@ -3345,10 +3785,27 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
                 rpc_params["limit"] = lim_val
             try:
                 payload = gui_app.dispatch("vpp_list_triage_runs", rpc_params)
-            except (ValueError, FilePathError, FilePermissionError, FileNotFoundError, VppError) as exc:
+            except (PermissionError, FilePermissionError, ToolDisabledError) as exc:
+                self._send_json_obj(
+                    int(HTTPStatus.FORBIDDEN),
+                    {
+                        "ok": False,
+                        "error": _redact_http_error_message(
+                            str(exc), config=cfg, pfh=gui_app.pfh
+                        ),
+                    },
+                    extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+                )
+                return
+            except (ValueError, FilePathError, FileNotFoundError, VppError) as exc:
                 self._send_json_obj(
                     int(HTTPStatus.BAD_REQUEST),
-                    {"ok": False, "error": str(exc)},
+                    {
+                        "ok": False,
+                        "error": _redact_http_error_message(
+                            str(exc), config=cfg, pfh=gui_app.pfh
+                        ),
+                    },
                     extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
                 )
                 return
@@ -3387,19 +3844,7 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
 
         # Dedicated mutating browser REST endpoints require explicit Origin header matching policy
         if req_path in rest_route_method_map:
-            ok_origin, origin_val = self._check_single_header("Origin")
-            if not ok_origin:
-                self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: duplicate Origin header.")
-                return
-            if origin_val is None:
-                self._send_http_error(
-                    HTTPStatus.FORBIDDEN,
-                    "Forbidden: missing Origin header on mutating browser request.",
-                )
-                return
-            policy: HttpSecurityPolicy = getattr(self.server, "security_policy")
-            if not policy.check_origin(origin_val):
-                self._send_http_error(HTTPStatus.FORBIDDEN, "Forbidden: untrusted Origin header.")
+            if not self._require_mutating_origin():
                 return
 
         if not self._check_browser_referer_origin():
@@ -3429,6 +3874,23 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
             if_match_sha = _parse_if_match_header(raw_if_match)
         except ValueError as exc:
             self._send_http_error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+
+        ok_if_none_match, raw_if_none_match = self._check_single_header("If-None-Match")
+        if not ok_if_none_match:
+            self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: duplicate If-None-Match header.")
+            return
+        try:
+            if_none_match_val = _parse_if_none_match_header(raw_if_none_match)
+        except ValueError as exc:
+            self._send_http_error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+
+        if if_match_sha is not None and if_none_match_val is not None:
+            self._send_http_error(
+                HTTPStatus.BAD_REQUEST,
+                "Cannot combine If-Match and If-None-Match headers on the same request.",
+            )
             return
 
         body = self._read_bounded_body()
@@ -3465,6 +3927,9 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
                 return
             method_name = method_raw.strip()
             params_dict: Dict[str, Any] = dict(params_raw or {})
+            if method_name in _MUTATING_RPC_METHODS:
+                if not self._require_mutating_origin():
+                    return
         else:
             if not isinstance(payload, dict):
                 self._send_http_error(HTTPStatus.BAD_REQUEST, "Expected JSON object of parameters.")
@@ -3472,14 +3937,25 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
             method_name = rest_route_method_map[req_path]
             params_dict = dict(payload)
 
-        if if_match_sha is not None and method_name in ("gui_promote_shadow_asset", "gui_propose_deferral"):
-            norm_if_match = _normalize_sha256_token(if_match_sha)
-            if not norm_if_match or not _OCC_SHA256_HEX_RE.fullmatch(norm_if_match[7:]):
+        if if_match_sha is not None or if_none_match_val is not None:
+            if method_name not in ("gui_promote_shadow_asset", "gui_propose_deferral"):
                 self._send_http_error(
                     HTTPStatus.BAD_REQUEST,
-                    "Invalid If-Match header: expected a 64-character hex SHA-256 digest (optional 'sha256:' prefix).",
+                    "If-Match and If-None-Match headers are only supported on gui_promote_shadow_asset and gui_propose_deferral.",
                 )
                 return
+            if if_match_sha is not None:
+                norm_header_occ = _normalize_sha256_token(if_match_sha)
+                if not norm_header_occ or not _OCC_SHA256_HEX_RE.fullmatch(norm_header_occ[7:]):
+                    self._send_http_error(
+                        HTTPStatus.BAD_REQUEST,
+                        "Invalid If-Match header: expected a 64-character hex SHA-256 digest (optional 'sha256:' prefix).",
+                    )
+                    return
+                hdr_label = "If-Match"
+            else:
+                norm_header_occ = ABSENT_OCC_SENTINEL
+                hdr_label = "If-None-Match"
             specific_key = (
                 "expected_assets_sha256"
                 if method_name == "gui_promote_shadow_asset"
@@ -3489,55 +3965,78 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
                 raw_body_occ = params_dict.get(body_occ_key)
                 if raw_body_occ is None:
                     continue
-                if not isinstance(raw_body_occ, str) or not raw_body_occ.strip():
+                try:
+                    norm_body_occ = _normalize_occ_expectation(raw_body_occ, field_name=body_occ_key)
+                except ValueError as exc:
+                    self._send_http_error(HTTPStatus.BAD_REQUEST, f"Invalid {exc}")
+                    return
+                if not hmac.compare_digest(norm_header_occ, norm_body_occ):
                     self._send_http_error(
                         HTTPStatus.BAD_REQUEST,
-                        f"Invalid '{body_occ_key}': must be a non-empty SHA-256 string when provided.",
+                        f"Conflicting {hdr_label} header and body OCC digest '{body_occ_key}'.",
                     )
                     return
-                if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_body_occ):
-                    self._send_http_error(
-                        HTTPStatus.BAD_REQUEST,
-                        f"Invalid '{body_occ_key}': contains invalid control characters.",
-                    )
-                    return
-                norm_body_occ = _normalize_sha256_token(raw_body_occ)
-                if not norm_body_occ or not _OCC_SHA256_HEX_RE.fullmatch(norm_body_occ[7:]):
-                    self._send_http_error(
-                        HTTPStatus.BAD_REQUEST,
-                        f"Invalid '{body_occ_key}': must be a 64-character hex SHA-256 digest (optional 'sha256:' prefix).",
-                    )
-                    return
-                if not hmac.compare_digest(norm_if_match, norm_body_occ):
-                    self._send_http_error(
-                        HTTPStatus.BAD_REQUEST,
-                        f"Conflicting If-Match header and body OCC digest '{body_occ_key}'.",
-                    )
-                    return
-            params_dict["expected_sha256"] = norm_if_match
+            params_dict["expected_sha256"] = norm_header_occ
 
         try:
             result = gui_app.dispatch(method_name, params_dict)
         except OccConflictError as exc:
             conflict_headers = {"ETag": f'"{exc.current_sha256}"'} if exc.current_sha256 else None
+            diag_payload = (
+                exc.diagnostic
+                if exc.diagnostic is not None
+                else diag_occ_conflict(
+                    "decisions/assets",
+                    expected_sha256=exc.expected_sha256,
+                    current_sha256=exc.current_sha256,
+                    surface="gui",
+                ).to_dict()
+            )
+            redacted_diag = _redact_http_error_payload(
+                diag_payload, config=gui_app.config, pfh=gui_app.pfh
+            )
+            conflict_body: Dict[str, Any] = {
+                "ok": False,
+                "error": _redact_http_error_message(
+                    str(exc), config=gui_app.config, pfh=gui_app.pfh
+                ),
+                "expected_sha256": exc.expected_sha256,
+                "current_sha256": exc.current_sha256,
+                "diagnostic": redacted_diag,
+            }
             self._send_json_obj(
                 int(HTTPStatus.CONFLICT),
-                {"ok": False, "error": str(exc), "current_sha256": exc.current_sha256},
+                conflict_body,
                 extra_headers=conflict_headers,
             )
             return
-        except (PermissionError, ToolDisabledError) as exc:
-            self._send_json_obj(int(HTTPStatus.FORBIDDEN), {"ok": False, "error": str(exc)})
+        except (PermissionError, FilePermissionError, ToolDisabledError) as exc:
+            self._send_json_obj(
+                int(HTTPStatus.FORBIDDEN),
+                {
+                    "ok": False,
+                    "error": _redact_http_error_message(
+                        str(exc), config=gui_app.config, pfh=gui_app.pfh
+                    ),
+                },
+            )
             return
         except (
             ValueError,
             FilePathError,
-            FilePermissionError,
             FileNotFoundError,
             VppError,
             YAMLError,
         ) as exc:
-            self._send_json_obj(int(HTTPStatus.BAD_REQUEST), {"ok": False, "error": str(exc)})
+            self._send_json_obj(
+                int(HTTPStatus.BAD_REQUEST),
+                {
+                    "ok": False,
+                    "error": _redact_http_error_message(
+                        str(exc), config=gui_app.config, pfh=gui_app.pfh
+                    ),
+                },
+            )
             return
         except Exception as exc:
             _GUI_LOGGER.exception("Unexpected internal error executing GUI RPC '%s': %s", method_name, exc)

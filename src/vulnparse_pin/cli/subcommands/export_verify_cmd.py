@@ -3,12 +3,10 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -16,60 +14,105 @@ from typing import Any, Dict, List, Optional
 import duckdb
 from jinja2 import TemplateError
 
-from vulnparse_pin.app.bootstrap import build_pfh, initialize_runtime
+from vulnparse_pin.app.bootstrap import initialize_runtime
 from vulnparse_pin.app.output import (
-    _append_rechained_ledger_events_to_db,
-    invoke_duckdb_csv_export,
-    invoke_duckdb_json_export,
-    rollback_safe_export_target,
-    write_text_via_pfh,
+    _append_rechained_ledger_events_to_db, invoke_duckdb_csv_export, invoke_duckdb_json_export,
+    rollback_safe_export_target, write_text_via_pfh,
 )
 from vulnparse_pin.app.runtime_helpers import (
-    authorize_output_dir,
-    authorize_output_path,
-    authorize_uncreated_output_path,
+    authorize_output_dir, authorize_output_path, authorize_uncreated_output_path,
     authorize_uncreated_overlay_dir,
-    build_run_log,
 )
 from vulnparse_pin.cli.errors import VppError
 from vulnparse_pin.cli.subcommands import _cmd_attr
 from vulnparse_pin.cli.subcommands.shared import (
-    _authorize_existing_db_path,
-    _is_db_path_writable,
-    _load_assets_target,
-    _load_decisions_target,
+    _authorize_existing_db_path, _is_db_path_writable, _load_assets_target, _load_decisions_target,
     _resolve_cli_handoff_signing_value,
 )
-from vulnparse_pin.core.apppaths import AppPaths
-from vulnparse_pin.core.assets_context import DecisionsRegistry, merge_decisions_registries
+from vulnparse_pin.cli.subcommands.verify_cmd import (
+    _VERIFY_ENV_NAME_RE, _build_verify_pfh, _looks_like_triage_archive, _peek_is_triage_manifest_json,
+    _resolve_manifest_output_path, _st, _validate_cli_path, _verify_listed_manifest_outputs,
+    run_verify_command,
+)
+from vulnparse_pin.core.assets_context import (
+    DecisionsRegistry, assert_workspace_output_target_not_protected, merge_decisions_registries,
+)
 from vulnparse_pin.core.classes.decision_reasons import DecisionReasonCodes
 from vulnparse_pin.core.classes.execution_manifest import LedgerService
 from vulnparse_pin.core.config_validator import validate_webhook_https_url
 from vulnparse_pin.core.deferral_tx import (
-    restore_db_run_snapshot,
-    restore_db_run_snapshot_from_path,
-    snapshot_db_run_state,
+    restore_db_run_snapshot, restore_db_run_snapshot_from_path, snapshot_db_run_state,
 )
 from vulnparse_pin.core.diff_engine import DiffEngine, NoBaselineRunError
 from vulnparse_pin.core.handoff import (
-    assert_dir_write_targets_within_snapshot_cap,
-    build_remediation_handoff,
-    dispatch_handoff_webhook,
-    rollback_pack_fs_target_strict,
-    write_agent_pr_bundle,
+    assert_dir_write_targets_within_snapshot_cap, build_remediation_handoff, dispatch_handoff_webhook,
+    rollback_pack_fs_target_strict, write_agent_pr_bundle,
 )
-from vulnparse_pin.io.pfhandler import FilePathError, FilePermissionError, PermFileHandler
-from vulnparse_pin.storage.db import VppDatabase, _check_no_symlinks_or_loops
+from vulnparse_pin.io.pfhandler import FilePathError, FilePermissionError
+from vulnparse_pin.storage.db import VppDatabase
 from vulnparse_pin.storage.repositories import _table_exists, list_runs, save_remediation_handoff
-from vulnparse_pin.triage import (
-    TRIAGE_HMAC_ENV,
-    is_triage_evidence_manifest_dict,
-    verify_triage_evidence_bundle,
-)
-from vulnparse_pin.triage.packager import MAX_MANIFEST_BYTES
-from vulnparse_pin.utils.logger import LoggerWrapper
 
-_VERIFY_ENV_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
+def _validate_cli_run_id(raw: Any, flag_name: str = "--run-id") -> Optional[str]:
+    """Reject empty/whitespace, NUL bytes, and C0/C1 control characters in run identifiers."""
+    if raw is None:
+        return None
+    rid_str = str(raw)
+    if not rid_str.strip() or any(ord(ch) < 0x20 or (0x7F <= ord(ch) <= 0x9F) for ch in rid_str):
+        raise VppError(
+            f"{flag_name} must be a non-empty identifier without NUL or control characters.",
+            exit_code=2,
+        )
+    return rid_str.strip()
+
+
+def _safe_filename_stem(raw_run_id: Any, fallback: str = "run") -> str:
+    """Sanitize a run identifier into a traversal-free filename stem matching _sanitize_path_segment."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(raw_run_id or "").strip())
+    cleaned = re.sub(r"\.{2,}", "_", cleaned).strip("._-")
+    return cleaned[:96] if cleaned else fallback
+
+
+_TEXT_STDOUT_EXPORT_FORMATS = frozenset(
+    {
+        "dossier-md",
+        "dossier-html",
+        "roadmap-md",
+        "roadmap-html",
+        "remediation-json",
+        "remediation-md",
+        "simulator-html",
+        "handoff-json",
+    }
+)
+
+
+def _default_workspace_export_filename(fmt: str, run_id: str) -> str:
+    """Return the canonical workspace output_dir filename for an export format and run_id."""
+    rid = _safe_filename_stem(run_id)
+    mapping = {
+        "dossier-md": f"dossier_{rid}.md",
+        "dossier-html": f"dossier_{rid}.html",
+        "roadmap-md": f"roadmap_{rid}.md",
+        "roadmap-html": f"roadmap_{rid}.html",
+        "remediation-json": f"remediation_{rid}.json",
+        "remediation-md": f"remediation_{rid}.md",
+        "simulator-html": f"simulator_{rid}.html",
+        "handoff-json": f"handoff_{rid}.json",
+        "agent-pr-bundle": f"vpp_handoff_{rid}",
+        "csv": f"vpp_{rid}.csv",
+        "json": f"vpp_{rid}.json",
+    }
+    return mapping[fmt]
+
+
+def _resolve_workspace_output_dir(args: Any) -> Optional[Path]:
+    raw_ws_out = getattr(args, "_workspace_output_dir", None)
+    if raw_ws_out is None:
+        return None
+    raw_str = os.fspath(raw_ws_out) if isinstance(raw_ws_out, os.PathLike) else str(raw_ws_out)
+    if not raw_str.strip() or "\x00" in raw_str:
+        raise VppError("Workspace output_dir must be a non-empty path without NUL bytes.", exit_code=2)
+    return Path(raw_str.strip()).expanduser()
 
 
 def run_export_command(args: Any) -> int:
@@ -105,18 +148,24 @@ def run_export_command(args: Any) -> int:
         return 0
     pfh = runtime.pfh
 
-    db_path = auth_db_fn(pfh, args.db, read_only=True)
+    db_arg_str = _validate_cli_path(getattr(args, "db", None), "--db", required=True)
+    assert db_arg_str is not None
+    out_arg = _validate_cli_path(getattr(args, "output", None), "--output", required=False)
+    cli_decisions_arg = _validate_cli_path(getattr(args, "decisions", None), "--decisions", required=False)
+    cli_assets_arg = _validate_cli_path(getattr(args, "assets", None), "--assets", required=False)
+    template_dir_arg = _validate_cli_path(getattr(args, "template_dir", None), "--template-dir", required=False)
+    requested_run_id = _validate_cli_run_id(getattr(args, "run_id", None), "--run-id")
+
+    db_path = auth_db_fn(pfh, db_arg_str, read_only=True)
 
     cfg_yaml = runtime.cfg_yaml if isinstance(runtime.cfg_yaml, dict) else {}
     cfg_decisions_blk = cfg_yaml.get("decisions") if isinstance(cfg_yaml.get("decisions"), dict) else {}
     cfg_assets_blk = cfg_yaml.get("assets") if isinstance(cfg_yaml.get("assets"), dict) else {}
-    cli_decisions_arg = getattr(args, "decisions", None)
-    cli_assets_arg = getattr(args, "assets", None)
     cfg_decisions_path = cfg_decisions_blk.get("path") if cfg_decisions_blk else None
     cfg_assets_path = cfg_assets_blk.get("path") if cfg_assets_blk else None
 
     decisions_reg: Optional[DecisionsRegistry] = None
-    raw_dec_candidate = cli_decisions_arg
+    raw_dec_candidate: Any = cli_decisions_arg
     if raw_dec_candidate is None and isinstance(cfg_decisions_path, str) and cfg_decisions_path.strip():
         expanded_dec = Path(cfg_decisions_path.strip()).expanduser()
         if os.path.lexists(str(expanded_dec)):
@@ -124,7 +173,7 @@ def run_export_command(args: Any) -> int:
     if raw_dec_candidate is not None:
         decisions_reg, _ = load_decisions_fn(pfh, raw_dec_candidate)
 
-    raw_assets_candidate = cli_assets_arg
+    raw_assets_candidate: Any = cli_assets_arg
     if raw_assets_candidate is None and isinstance(cfg_assets_path, str) and cfg_assets_path.strip():
         expanded_assets = Path(cfg_assets_path.strip()).expanduser()
         if os.path.lexists(str(expanded_assets)):
@@ -135,7 +184,50 @@ def run_export_command(args: Any) -> int:
             decisions_reg = merge_dec_fn(decisions_reg, asset_matcher.inline_decisions_registry())
 
     fmt = str(args.format)
-    out_arg = getattr(args, "output", None)
+    explicit_stdout = out_arg == "-"
+    if explicit_stdout and fmt not in _TEXT_STDOUT_EXPORT_FORMATS:
+        raise VppError(
+            f"'-o -' (stdout) is only supported for text/HTML/JSON-text export formats, not '--format {fmt}'.",
+            exit_code=2,
+        )
+    ws_output_dir = _resolve_workspace_output_dir(args)
+
+    rt_paths = getattr(runtime, "paths", None)
+    rt_cfg_dirs = (
+        (rt_paths.config_dir,)
+        if rt_paths is not None and getattr(rt_paths, "config_dir", None) is not None
+        else ()
+    )
+    rt_cfg_files = (
+        getattr(runtime, "cfg_yaml_path", None),
+        getattr(runtime, "cfg_score_path", None),
+        getattr(runtime, "cfg_topn_path", None),
+    )
+
+    def _assert_export_output_not_protected(
+        target_p: Path | str,
+        *,
+        label: str,
+        is_dir: bool = False,
+        child_rel_paths: tuple[str, ...] = (),
+    ) -> None:
+        try:
+            assert_workspace_output_target_not_protected(
+                target_p,
+                label=label,
+                is_dir=is_dir,
+                child_rel_paths=child_rel_paths,
+                workspace_config=getattr(runtime, "workspace_config", None),
+                workspace_config_path=getattr(runtime, "workspace_config_path", None),
+                db_path=db_path,
+                assets_path=raw_assets_candidate or cli_assets_arg,
+                decisions_path=raw_dec_candidate or cli_decisions_arg,
+                config_dirs=rt_cfg_dirs,
+                config_files=rt_cfg_files,
+                cfg_yaml=cfg_yaml,
+            )
+        except ValueError as exc:
+            raise VppError(str(exc), exit_code=1) from exc
 
     if fmt in ("handoff-json", "agent-pr-bundle"):
         webhook_url_raw = getattr(args, "webhook_url", None)
@@ -170,7 +262,7 @@ def run_export_command(args: Any) -> int:
                 runs = list_runs_fn(db)
                 if not runs:
                     raise VppError(f"No runs recorded in DuckDB workspace: {db_path}.", exit_code=1)
-                run_id = getattr(args, "run_id", None) or runs[0]["run_id"]
+                run_id = requested_run_id or runs[0]["run_id"]
                 if not any(r["run_id"] == run_id for r in runs):
                     raise VppError(f"Run '{run_id}' does not exist in {db_path}.", exit_code=1)
                 handoff = build_handoff_fn(
@@ -198,17 +290,33 @@ def run_export_command(args: Any) -> int:
         export_fs_snap: Optional[Dict[str, Any]] = None
         from vulnparse_pin.cli.subcommands.triage_cmd import _snapshot_pack_fs_target
 
+        handoff_out_path: Optional[Path] = None
+        if fmt == "handoff-json" and not explicit_stdout:
+            if out_arg is not None:
+                handoff_out_path = Path(out_arg).expanduser()
+            elif ws_output_dir is not None:
+                handoff_out_path = ws_output_dir / _default_workspace_export_filename(fmt, run_id)
+
         try:
             if fmt == "handoff-json":
                 handoff_text = (
                     json.dumps(handoff, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
                 )
-                if out_arg:
-                    raw_out = Path(out_arg).expanduser()
-                    export_fs_snap = _snapshot_pack_fs_target(
-                        raw_out, is_dir=False, label="Remediation Handoff JSON", allow_oversized_identity_only=False
+                if handoff_out_path is not None:
+                    _assert_export_output_not_protected(
+                        handoff_out_path,
+                        label="Remediation Handoff JSON",
+                        is_dir=False,
                     )
-                    norm_out = authorize_uncreated_output_path(pfh, raw_out, label="Remediation Handoff JSON")
+                    export_fs_snap = _snapshot_pack_fs_target(
+                        handoff_out_path,
+                        is_dir=False,
+                        label="Remediation Handoff JSON",
+                        allow_oversized_identity_only=False,
+                    )
+                    norm_out = authorize_uncreated_output_path(
+                        pfh, handoff_out_path, label="Remediation Handoff JSON"
+                    )
                     written_file = write_text_fn(pfh, norm_out, handoff_text, label="Remediation Handoff JSON")
                     bundle_record_path = str(written_file)
                     written_files["handoff.json"] = str(written_file)
@@ -216,7 +324,25 @@ def run_export_command(args: Any) -> int:
                     print(handoff_text, end="")
                     status_stream = sys.stderr
             else:
-                bundle_target = Path(out_arg or f"vpp_handoff_{run_id}").expanduser()
+                if out_arg is not None:
+                    bundle_target = Path(out_arg).expanduser()
+                elif ws_output_dir is not None:
+                    bundle_target = ws_output_dir / _default_workspace_export_filename(fmt, run_id)
+                else:
+                    bundle_target = Path(_default_workspace_export_filename(fmt, run_id)).expanduser()
+                _assert_export_output_not_protected(
+                    bundle_target,
+                    label="Agent PR Bundle Directory",
+                    is_dir=True,
+                    child_rel_paths=(
+                        "handoff.json",
+                        "PR_BRIEF.md",
+                        "CHECKLIST.md",
+                        "SHA256SUMS",
+                        "PR_DESCRIPTION.md",
+                        "REMEDIATION_HANDOFF.json",
+                    ),
+                )
                 export_fs_snap = _snapshot_pack_fs_target(bundle_target, is_dir=True, label="Agent PR Bundle Directory")
                 assert_dir_write_targets_within_snapshot_cap(
                     export_fs_snap, ("handoff.json", "PR_BRIEF.md", "CHECKLIST.md", "SHA256SUMS"), label="Agent PR Bundle Directory"
@@ -314,7 +440,7 @@ def run_export_command(args: Any) -> int:
                     recorded_in_db = True
                 except PermissionError:
                     print(
-                        f"[WARN] DuckDB workspace is read-only; skipped recording handoff '{handoff_id}'.",
+                        f"[WARN] DuckDB workspace is read-only; skipped recording handoff '{_st(handoff_id)}'.",
                         file=sys.stderr,
                     )
                 except BaseException as exc:
@@ -322,7 +448,7 @@ def run_export_command(args: Any) -> int:
                         tok in str(exc).lower() for tok in ("read-only", "permission")
                     ):
                         print(
-                            f"[WARN] DuckDB workspace is read-only; skipped recording handoff '{handoff_id}'.",
+                            f"[WARN] DuckDB workspace is read-only; skipped recording handoff '{_st(handoff_id)}'.",
                             file=sys.stderr,
                         )
                     else:
@@ -340,7 +466,7 @@ def run_export_command(args: Any) -> int:
                         raise
             else:
                 print(
-                    f"[WARN] DuckDB workspace is read-only; skipped recording handoff '{handoff_id}'.",
+                    f"[WARN] DuckDB workspace is read-only; skipped recording handoff '{_st(handoff_id)}'.",
                     file=sys.stderr,
                 )
 
@@ -354,21 +480,21 @@ def run_export_command(args: Any) -> int:
             except Exception as exc:
                 raise VppError(f"Handoff webhook delivery failed: {exc}", exit_code=1) from exc
             print(
-                f"[OK] Dispatched handoff webhook -> {delivery['endpoint']} "
-                f"(HTTP {delivery['status_code']}, signed={delivery['signed']})",
+                f"[OK] Dispatched handoff webhook -> {_st(delivery['endpoint'])} "
+                f"(HTTP {_st(delivery['status_code'])}, signed={_st(delivery['signed'])})",
                 file=status_stream,
             )
 
-        if fmt == "handoff-json" and out_arg:
+        if fmt == "handoff-json" and handoff_out_path is not None:
             print(
-                f"[OK] Exported {fmt} ({handoff_id}, sha256={payload_sha256[:16]}..., "
-                f"recorded={recorded_in_db}): {written_files['handoff.json']}",
+                f"[OK] Exported {_st(fmt)} ({_st(handoff_id)}, sha256={_st(payload_sha256[:16])}..., "
+                f"recorded={recorded_in_db}): {_st(written_files['handoff.json'])}",
                 file=status_stream,
             )
         elif fmt == "agent-pr-bundle":
             print(
-                f"[OK] Exported {fmt} ({handoff_id}, sha256={payload_sha256[:16]}..., "
-                f"recorded={recorded_in_db}): {bundle_record_path}",
+                f"[OK] Exported {_st(fmt)} ({_st(handoff_id)}, sha256={_st(payload_sha256[:16])}..., "
+                f"recorded={recorded_in_db}): {_st(bundle_record_path)}",
                 file=status_stream,
             )
         return 0
@@ -385,7 +511,7 @@ def run_export_command(args: Any) -> int:
             raise VppError(f"Failed to query DuckDB workspace '{db_path}': {exc}", exit_code=1) from exc
         if not runs:
             raise VppError(f"No runs recorded in DuckDB workspace: {db_path}.", exit_code=1)
-        run_id = getattr(args, "run_id", None) or runs[0]["run_id"]
+        run_id = requested_run_id or runs[0]["run_id"]
         if not any(r["run_id"] == run_id for r in runs):
             raise VppError(f"Run '{run_id}' does not exist in {db_path}.", exit_code=1)
 
@@ -396,7 +522,7 @@ def run_export_command(args: Any) -> int:
             except NoBaselineRunError:
                 diff_report = None
 
-        template_dir = getattr(args, "template_dir", None)
+        template_dir = Path(template_dir_arg) if (template_dir_arg is not None and isinstance(getattr(args, "template_dir", None), Path)) else template_dir_arg
         finding_id = getattr(args, "finding_id", None)
 
         if fmt in ("dossier-md", "dossier-html", "roadmap-md", "roadmap-html"):
@@ -422,9 +548,21 @@ def run_export_command(args: Any) -> int:
             except (TemplateError, FileNotFoundError, ValueError, OSError, duckdb.Error) as exc:
                 raise VppError(f"Failed to render '{fmt}' export: {exc}", exit_code=1) from exc
 
-            if out_arg:
-                written = write_text_fn(pfh, Path(out_arg), content, label=f"Export ({fmt})")
-                print(f"[OK] Exported {fmt}: {written}")
+            effective_text_out: Optional[Path] = None
+            if not explicit_stdout:
+                if out_arg is not None:
+                    effective_text_out = Path(out_arg)
+                elif ws_output_dir is not None:
+                    effective_text_out = ws_output_dir / _default_workspace_export_filename(fmt, run_id)
+
+            if effective_text_out is not None:
+                _assert_export_output_not_protected(
+                    effective_text_out,
+                    label=f"Export ({fmt})",
+                    is_dir=False,
+                )
+                written = write_text_fn(pfh, effective_text_out, content, label=f"Export ({fmt})")
+                print(f"[OK] Exported {_st(fmt)}: {_st(written)}")
             else:
                 print(content)
             return 0
@@ -446,9 +584,21 @@ def run_export_command(args: Any) -> int:
             except (TemplateError, FileNotFoundError, ValueError, OSError, duckdb.Error) as exc:
                 raise VppError(f"Failed to render '{fmt}' export: {exc}", exit_code=1) from exc
 
-            if out_arg:
-                written = write_text_fn(pfh, Path(out_arg), content, label=f"Export ({fmt})")
-                print(f"[OK] Exported {fmt}: {written}")
+            effective_rem_out: Optional[Path] = None
+            if not explicit_stdout:
+                if out_arg is not None:
+                    effective_rem_out = Path(out_arg)
+                elif ws_output_dir is not None:
+                    effective_rem_out = ws_output_dir / _default_workspace_export_filename(fmt, run_id)
+
+            if effective_rem_out is not None:
+                _assert_export_output_not_protected(
+                    effective_rem_out,
+                    label=f"Export ({fmt})",
+                    is_dir=False,
+                )
+                written = write_text_fn(pfh, effective_rem_out, content, label=f"Export ({fmt})")
+                print(f"[OK] Exported {_st(fmt)}: {_st(written)}")
             else:
                 print(content)
             return 0
@@ -463,8 +613,19 @@ def run_export_command(args: Any) -> int:
                 raise VppError(msg, exit_code=2)
             from vulnparse_pin.utils import csv_exporter as _csv_exp
 
+            default_csv_name = _default_workspace_export_filename("csv", run_id)
+            csv_raw_target = (
+                out_arg
+                if out_arg is not None
+                else (str(ws_output_dir / default_csv_name) if ws_output_dir is not None else default_csv_name)
+            )
+            _assert_export_output_not_protected(
+                Path(csv_raw_target).expanduser(),
+                label="CSV Export File",
+                is_dir=False,
+            )
             with rollback_safe_export_target(
-                pfh, out_arg or f"vpp_{run_id}.csv", label="CSV Export File", auth_out_fn=auth_out_fn
+                pfh, csv_raw_target, label="CSV Export File", auth_out_fn=auth_out_fn
             ) as target:
                 invoke_csv_fn(
                     _csv_exp.export_duckdb_csv,
@@ -475,14 +636,25 @@ def run_export_command(args: Any) -> int:
                     pfh=pfh,
                     csv_sanitization=csv_sanitization,
                 )
-            print(f"[OK] Exported csv: {target}")
+            print(f"[OK] Exported csv: {_st(target)}")
             return 0
 
         if fmt == "json":
             from vulnparse_pin.utils import reportgen as _reportgen
 
+            default_json_name = _default_workspace_export_filename("json", run_id)
+            json_raw_target = (
+                out_arg
+                if out_arg is not None
+                else (str(ws_output_dir / default_json_name) if ws_output_dir is not None else default_json_name)
+            )
+            _assert_export_output_not_protected(
+                Path(json_raw_target).expanduser(),
+                label="JSON Export File",
+                is_dir=False,
+            )
             with rollback_safe_export_target(
-                pfh, out_arg or f"vpp_{run_id}.json", label="JSON Export File", auth_out_fn=auth_out_fn
+                pfh, json_raw_target, label="JSON Export File", auth_out_fn=auth_out_fn
             ) as target:
                 invoke_json_fn(
                     _reportgen.export_duckdb_json,
@@ -493,253 +665,7 @@ def run_export_command(args: Any) -> int:
                     pfh=pfh,
                     pretty_print=bool(getattr(args, "pretty_print", False)),
                 )
-            print(f"[OK] Exported json: {target}")
+            print(f"[OK] Exported json: {_st(target)}")
             return 0
 
     raise VppError(f"Unsupported export format: {args.format}", exit_code=2)
-
-
-def _build_verify_pfh(args: Any) -> PermFileHandler:
-    import logging
-
-    build_pfh_fn = _cmd_attr("build_pfh", build_pfh)
-    app_paths_cls = _cmd_attr("AppPaths", AppPaths)
-    build_run_log_fn = _cmd_attr("build_run_log", build_run_log)
-    logger_cls = _cmd_attr("LoggerWrapper", LoggerWrapper)
-    paths = app_paths_cls.resolve(portable=getattr(args, "portable", None))
-    log_level = str(getattr(args, "log_level", "INFO") or "INFO").upper()
-    silent_logger = logging.getLogger("vulnparse_pin.verify")
-    if not silent_logger.handlers:
-        silent_logger.addHandler(logging.NullHandler())
-    silent_logger.propagate = False
-    silent_logger.setLevel(getattr(logging, log_level, logging.INFO))
-
-    pfh = build_pfh_fn(paths, silent_logger, args)
-
-    if bool(getattr(args, "debug_path_policy", False)):
-        print(f"\n[Path Policy]\n{pfh.describe_policy()}", file=sys.stderr)
-        return pfh
-
-    raw_log_file = getattr(args, "log_file", None)
-    custom_log_requested = bool(
-        raw_log_file
-        and str(raw_log_file).strip()
-        and str(raw_log_file).strip() != "vulnparse_pin.log"
-    )
-    if custom_log_requested:
-        paths.ensure_dirs()
-        run_log_name = build_run_log_fn(str(raw_log_file).strip())
-        run_log_path = pfh.ensure_writable_file(
-            paths.log_dir / Path(run_log_name).name,
-            label="Verify Log File",
-            create_parents=True,
-            overwrite=True,
-        )
-        pfh.logger = logger_cls(str(run_log_path), log_level=log_level)
-
-    return pfh
-
-
-def _resolve_manifest_output_path(
-    raw_path: Any,
-    *,
-    key: str,
-    manifest_dir: Optional[Path],
-    check_symlinks: bool,
-    pfh: Optional[PermFileHandler],
-    rel_path: Optional[str] = None,
-) -> Path:
-    from vulnparse_pin.utils.runmanifest import _resolve_output_artifact_path
-
-    check_sym_fn = _cmd_attr("_check_no_symlinks_or_loops", _check_no_symlinks_or_loops)
-    candidate = _resolve_output_artifact_path(
-        str(raw_path),
-        rel_path=rel_path,
-        base_dir=manifest_dir,
-        allow_relocated=True,
-        allow_external=False,
-    )
-
-    if check_symlinks:
-        check_sym_fn(candidate, label=f"output artifact '{key}'")
-    if pfh is not None:
-        candidate = Path(pfh.ensure_readable_file(candidate, label=f"output artifact '{key}'"))
-    if not candidate.is_file():
-        raise ValueError(f"Listed output artifact '{key}' is missing: {candidate}")
-    return candidate
-
-
-def _verify_listed_manifest_outputs(
-    manifest: Dict[str, Any],
-    rm_module: Any,
-    *,
-    pfh: Optional[PermFileHandler] = None,
-    manifest_dir: Optional[Path] = None,
-) -> None:
-    """Verify non-null manifest output files exist on disk and match recorded SHA-256 hashes."""
-    resolve_out_fn = _cmd_attr("_resolve_manifest_output_path", _resolve_manifest_output_path)
-    verify_outputs_fn = getattr(rm_module, "verify_runmanifest_outputs", None)
-    if callable(verify_outputs_fn):
-        verify_outputs_fn(manifest, base_dir=manifest_dir, pfh=pfh)
-        return
-
-    outputs = manifest.get("outputs") or {}
-    outputs_rel = manifest.get("outputs_rel") or {}
-    output_hashes = manifest.get("output_hashes") or manifest.get("outputs_sha256") or {}
-    if not isinstance(outputs, dict):
-        return
-    if not isinstance(outputs_rel, dict):
-        raise ValueError("RunManifest validation failed: outputs_rel must be an object.")
-
-    check_symlinks = True if pfh is None else bool(getattr(pfh, "forbid_symlinks_read", True))
-    file_sha_fn = getattr(rm_module, "_file_sha256", None)
-    checked_paths: Dict[str, Path] = {}
-    for key, raw_path in outputs.items():
-        if not raw_path:
-            continue
-        checked_paths[str(key)] = resolve_out_fn(
-            raw_path,
-            key=str(key),
-            manifest_dir=manifest_dir,
-            check_symlinks=check_symlinks,
-            pfh=pfh,
-            rel_path=str(outputs_rel[key]) if outputs_rel.get(key) else None,
-        )
-
-    if isinstance(output_hashes, dict):
-        for key, expected_hash in output_hashes.items():
-            if not expected_hash:
-                continue
-            out_path = checked_paths.get(str(key))
-            if out_path is None:
-                raw_path = outputs.get(key)
-                if not raw_path:
-                    raise ValueError(f"Output hash recorded for missing output key '{key}'.")
-                out_path = resolve_out_fn(
-                    raw_path,
-                    key=str(key),
-                    manifest_dir=manifest_dir,
-                    check_symlinks=check_symlinks,
-                    pfh=pfh,
-                    rel_path=str(outputs_rel[key]) if outputs_rel.get(key) else None,
-                )
-            actual_hash = file_sha_fn(out_path) if callable(file_sha_fn) else None
-            if not actual_hash or not hmac.compare_digest(str(expected_hash), str(actual_hash)):
-                raise ValueError(
-                    f"Output artifact '{key}' digest mismatch: expected {expected_hash}, got {actual_hash}"
-                )
-
-
-def _looks_like_triage_archive(path: Path) -> bool:
-    low = path.name.lower()
-    return low.endswith((".tar.gz", ".tgz", ".tar", ".zip"))
-
-
-def _peek_is_triage_manifest_json(path: Path, pfh: PermFileHandler) -> bool:
-    try:
-        with pfh.open_for_read(path, mode="rb", label="Manifest file") as fh:
-            raw = fh.read(MAX_MANIFEST_BYTES + 1)
-        if len(raw) > MAX_MANIFEST_BYTES:
-            return False
-        parsed = json.loads(raw.decode("utf-8"))
-    except Exception:
-        return False
-    return isinstance(parsed, dict) and is_triage_evidence_manifest_dict(parsed)
-
-
-def run_verify_command(args: Any) -> int:
-    import vulnparse_pin.utils.runmanifest as _rm
-
-    build_verify_fn = _cmd_attr("_build_verify_pfh", _build_verify_pfh)
-    check_sym_fn = _cmd_attr("_check_no_symlinks_or_loops", _check_no_symlinks_or_loops)
-    verify_outputs_fn = _cmd_attr("_verify_listed_manifest_outputs", _verify_listed_manifest_outputs)
-    verify_triage_fn = _cmd_attr("verify_triage_evidence_bundle", verify_triage_evidence_bundle)
-
-    if bool(getattr(args, "debug_path_policy", False)):
-        build_verify_fn(args)
-        return 0
-
-    verify_path = Path(args.runmanifest)
-    verify_fn = getattr(_rm, "verify_runmanifest", None) or getattr(_rm, "verify_runmanifest_file")
-    try:
-        pfh = build_verify_fn(args)
-        if getattr(pfh, "forbid_symlinks_read", True):
-            check_sym_fn(verify_path, label="RunManifest file")
-
-        delegate_triage = False
-        if os.path.lexists(str(verify_path)):
-            st_target = os.lstat(verify_path)
-            if stat.S_ISDIR(st_target.st_mode):
-                if os.path.lexists(str(verify_path / "triage_evidence_manifest.json")):
-                    delegate_triage = True
-                else:
-                    raise ValueError(
-                        f"Directory does not contain triage_evidence_manifest.json: {verify_path}"
-                    )
-            elif stat.S_ISREG(st_target.st_mode) and _looks_like_triage_archive(verify_path):
-                delegate_triage = True
-
-        if not delegate_triage:
-            readable_verify_path = Path(pfh.ensure_readable_file(verify_path, label="RunManifest file"))
-            if _peek_is_triage_manifest_json(readable_verify_path, pfh):
-                delegate_triage = True
-        else:
-            readable_verify_path = verify_path
-
-        if delegate_triage:
-            require_hmac = bool(getattr(args, "require_hmac", False))
-            triage_hmac_env = getattr(args, "triage_hmac_env", None)
-            mac_bytes: Optional[bytes] = None
-            if triage_hmac_env is not None:
-                mac_env_name = str(triage_hmac_env).strip()
-                if not mac_env_name or not _VERIFY_ENV_NAME_RE.fullmatch(mac_env_name):
-                    raise ValueError("--triage-hmac-env must be a valid environment variable name.")
-                raw_mac = os.environ.get(mac_env_name)
-                if not raw_mac or not raw_mac.strip():
-                    raise ValueError(
-                        f"Environment variable '{mac_env_name}' referenced by --triage-hmac-env is unset or empty."
-                    )
-                mac_bytes = raw_mac.encode("utf-8")
-            else:
-                raw_mac = os.environ.get(TRIAGE_HMAC_ENV)
-                if raw_mac and raw_mac.strip():
-                    mac_bytes = raw_mac.encode("utf-8")
-            res = verify_triage_fn(
-                readable_verify_path,
-                pfh=pfh,
-                hmac_key=mac_bytes,
-                require_hmac=require_hmac,
-                fail_on="tamper",
-            )
-            if bool(res.get("verified")) and bool(res.get("integrity_ok")):
-                print(
-                    f"[OK] TriageEvidenceManifest verified: {verify_path} "
-                    f"(triage_id={res.get('triage_id')}, verdict={res.get('verdict')}, "
-                    f"files={res.get('files_verified')}, hmac={res.get('hmac_verified')})"
-                )
-                return 0
-            err_msg = "; ".join(str(e) for e in (res.get("errors") or [])) or str(
-                res.get("failure_reason") or "verification failed"
-            )
-            print(
-                f"[FAIL] TriageEvidenceManifest verification failed: {verify_path}: {err_msg}",
-                file=sys.stderr,
-            )
-            return 1
-
-        try:
-            manifest = verify_fn(readable_verify_path, pfh=pfh)
-        except TypeError:
-            try:
-                manifest = verify_fn(readable_verify_path)
-            except TypeError:
-                manifest = _rm.verify_runmanifest_file(readable_verify_path, pfh=pfh)
-        verify_outputs_fn(
-            manifest, _rm, pfh=pfh, manifest_dir=readable_verify_path.parent
-        )
-        entry_count = manifest.get("decision_ledger", {}).get("entry_count", 0)
-        print(f"[OK] RunManifest verified: {verify_path} (entries={entry_count})")
-        return 0
-    except (ValueError, OSError, FilePathError, FilePermissionError) as exc:
-        print(f"[FAIL] RunManifest verification failed: {verify_path}: {exc}", file=sys.stderr)
-        return 1

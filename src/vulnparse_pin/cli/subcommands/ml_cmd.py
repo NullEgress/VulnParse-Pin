@@ -20,6 +20,7 @@ from vulnparse_pin.cli.subcommands.shared import _authorize_existing_db_path
 from vulnparse_pin.io.pfhandler import PermFileHandler
 from vulnparse_pin.storage.db import VppDatabase
 from vulnparse_pin.storage.repositories import get_run_summary_counts, list_runs
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 _ML_BUILTIN_ACI_ALIASES = frozenset({"aci", "aci_v3", "aci_v3_core", "aci@3.0"})
 _ML_BUILTIN_PRE_KEV_ALIASES = frozenset({"pre_kev", "pre-kev", "pre_kev_v1", "pre_kev_v1_core", "pre_kev@1.0"})
@@ -480,15 +481,18 @@ def run_ml_command(args: Any) -> int:
     if getattr(args, "json_output", False):
         print(json.dumps(payload, indent=2, default=str, allow_nan=False))
     else:
+        def _st(val: Any) -> str:
+            return sanitize_terminal_text(val, multiline=False)
+
         if isinstance(payload, dict):
-            print(f"VulnParse-Pin ML ({action}):")
+            print(f"VulnParse-Pin ML ({_st(action)}):")
             for k, v in payload.items():
                 if action == "status" and k == "shipped_corpus" and isinstance(v, dict):
                     if v.get("verified"):
                         tot_b = v.get("total_bytes")
                         bud_b = v.get("budget_bytes")
-                        mode_s = v.get("mode") or "unknown"
-                        sv = v.get("schema_version")
+                        mode_s = _st(v.get("mode") or "unknown")
+                        sv = _st(v.get("schema_version"))
                         print(
                             f"  - shipped_corpus: verified=True mode={mode_s} "
                             f"bytes={tot_b}/{bud_b} schema=v{sv}"
@@ -498,12 +502,12 @@ def run_ml_command(args: Any) -> int:
                             for tname, tinfo in sorted(tasks_map.items()):
                                 if isinstance(tinfo, dict):
                                     rcnt = tinfo.get("record_count", 0)
-                                    tsha = str(tinfo.get("sha256") or "")[:16]
-                                    print(f"    * {tname}: records={rcnt} sha256={tsha}...")
+                                    tsha = _st(str(tinfo.get("sha256") or "")[:16])
+                                    print(f"    * {_st(tname)}: records={rcnt} sha256={tsha}...")
                     else:
-                        print(f"  - shipped_corpus: verified=False error={v.get('error', 'unknown')}")
+                        print(f"  - shipped_corpus: verified=False error={_st(v.get('error', 'unknown'))}")
                 else:
-                    print(f"  - {k}: {v}")
+                    print(f"  - {_st(k)}: {_st(v)}")
         else:
-            print(payload)
+            print(_st(payload))
     return 0

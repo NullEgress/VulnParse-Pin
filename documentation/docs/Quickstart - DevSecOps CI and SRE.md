@@ -13,15 +13,22 @@ Collapse noisy container, SAST, and cloud scanner floods into deterministic CI/C
 
 ---
 
-## Minute 1 — Set Up Conflict-Free GitOps Overlays (`assets.d/` & `decisions.d/`)
+## Minute 1 — Bootstrap `vpp.toml` & Conflict-Free GitOps Overlays (`assets.d/` & `decisions.d/`)
 
-Instead of routing every service team through a single shared YAML file that triggers constant merge conflicts, create drop-in directories where each service or pull request owns its own YAML fragment:
+Instead of routing every service team through a single shared YAML file that triggers constant merge conflicts, bootstrap a workspace `vpp.toml` plus drop-in directories where each service or pull request owns its own YAML fragment:
 
 ```bash
-mkdir -p assets.d decisions.d
+# Creates vpp.toml (profile = "default", assets = "assets.d", decisions = "decisions.d",
+# output_dir = "reports", default_export_format = "remediation-md") plus starter overlays
+vpp init --non-interactive --persona devsecops
+
+# Read-only CI sanity check validating vpp.toml and referenced overlay paths (including symlink checks)
+vpp init --check
 ```
 
 Place service exposure rules (such as ingress/internet-facing status, criticality, and owner tags) in `assets.d/01-checkout.yaml`, `assets.d/02-payments.yaml`, and so on. `vpp` merges directory fragments in deterministic lexicographic order and **fails closed** if two fragments collide on the same rule or decision ID.
+
+**CI safety guarantee:** `vpp.toml` enforces a closed allowlist of safe operational defaults and rejects privileged or safety-relaxing keys (`allow_write`, `mcp_scopes`, non-loopback binds, secrets, symlink/sanitizer/parser overrides) fail-closed (`VPP_CONFIG_PRIVILEGED_KEY`). Pass `--no-config` on any CI command if you want to ignore repository `vpp.toml` files completely.
 
 ---
 
@@ -111,10 +118,11 @@ vpp diff --db .vpp.db \
 
 ## Minute 5 — Issue Reviewable Waiver Fragments via Pull Request
 
-When a service genuinely cannot upgrade immediately (for example, an upstream library fix is pending while an ingress policy mitigates exploitation), generate a standalone YAML fragment into `decisions.d/` without mutating `.vpp.db`:
+When a service genuinely cannot upgrade immediately (for example, an upstream library fix is pending while an ingress policy mitigates exploitation), emit a standalone YAML fragment into `decisions.d/` without mutating `.vpp.db`. Locally on an interactive terminal, run bare **`vpp defer`** to step through the guided wizard (defaults to Option 1, `decisions.d/<id>.yaml`, and prints the exact reproducible `--non-interactive` command). In CI or scripts, pass **`--non-interactive`**—missing required flags fail closed immediately with **exit code `2`** (`VPP_NON_TTY_INTERACTIVE_BLOCKED`) instead of hanging on stdin:
 
 ```bash
 vpp defer \
+  --non-interactive \
   --asset "checkout-*" \
   --id CVE-2025-1000 \
   --status deferred \

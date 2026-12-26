@@ -157,12 +157,16 @@ from vulnparse_pin.cli.args import build_parser
 
 p_default, subs_default = build_parser()
 assert p_default.prog == "vpp"
-assert len(subs_default) == 14
+assert len(subs_default) == 16
+assert "init" in subs_default
+assert "config" in subs_default
 
 p_alt, subs_alt = build_parser(prog="vulnparse-pin")
 assert p_alt.prog == "vulnparse-pin"
 assert "usage: vulnparse-pin" in p_alt.format_help()
-assert len(subs_alt) == 14
+assert len(subs_alt) == 16
+assert "init" in subs_alt
+assert "config" in subs_alt
 print("STDLIB_ONLY_BUILD_PARSER_OK")
 """
     proc = subprocess.run(
@@ -451,3 +455,236 @@ def test_f10_darwin_ssv_root_symlinks_allowed_while_nested_and_linux_symlinks_fa
     assert pfh_mod._is_trusted_darwin_root_symlink(Path("/var"), root_lnk_st) is None
     state["private_var_st"] = user_dir_st
     assert pfh_mod._is_trusted_darwin_root_symlink(Path("/var"), root_lnk_st) is None
+
+
+def _load_cli_asset_generator():
+    """Load packaging/generate_cli_assets.py via importlib without mutating sys.path."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "generate_cli_assets_p4",
+        REPO_ROOT / "packaging" / "generate_cli_assets.py",
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    # Register in sys.modules before exec_module so @dataclass(frozen=True) resolves cleanly on Python 3.11+.
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    return mod
+
+
+def _run_bash_completion(bash_file: Path, cwd: Path, words: list[str], cword: int) -> list[str]:
+    """Source bash_file and execute _vpp_completions for the supplied COMP_WORDS/COMP_CWORD."""
+    quoted_words = " ".join("'" + w.replace("'", "'\\''") + "'" for w in words)
+    script = (
+        f"set -euo pipefail\n"
+        f"source '{str(bash_file).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n"
+        f"COMP_WORDS=({quoted_words})\n"
+        f"COMP_CWORD={cword}\n"
+        f"_vpp_completions\n"
+        f"printf '%s\\n' \"${{COMPREPLY[@]}}\"\n"
+    )
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"bash completion failed ({proc.returncode}): {proc.stderr}"
+    return [line for line in proc.stdout.splitlines() if line]
+
+
+def _extract_fish_function(fish_script: str, func_name: str) -> str:
+    """Return the exact text of a named fish function block."""
+    match = re.search(
+        rf"^function {re.escape(func_name)}\n(.*?)^end$",
+        fish_script,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, f"Missing fish function {func_name}"
+    return match.group(1)
+
+
+def test_p4_toplevel_config_completion_bash_fish_zsh(tmp_path: Path) -> None:
+    """Verify top-level --config PATH completion and value skipping in vpp.bash, vpp.fish, and _vpp."""
+    gen = _load_cli_asset_generator()
+    out_dir = tmp_path / "assets"
+    assets = gen.generate_cli_assets(out_dir)
+
+    bash_file = assets["vpp.bash"]
+    bash_syntax = subprocess.run(["bash", "-n", str(bash_file)], capture_output=True, text=True, check=False)
+    assert bash_syntax.returncode == 0, f"bash -n failed: {bash_syntax.stderr}"
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    (work_dir / "alpha.toml").write_text("", encoding="utf-8")
+    (work_dir / "beta.toml").write_text("", encoding="utf-8")
+    (work_dir / "cfgdir").mkdir()
+
+    # Real CLI live bash completion checks
+    assert set(_run_bash_completion(bash_file, work_dir, ["vpp", "--config", ""], 2)) == {
+        "alpha.toml",
+        "beta.toml",
+        "cfgdir",
+    }
+    assert _run_bash_completion(bash_file, work_dir, ["vpp", "--config", "alpha"], 2) == ["alpha.toml"]
+    assert _run_bash_completion(bash_file, work_dir, ["vpp", "--config", "alpha.toml", "sc"], 3) == ["scan"]
+    assert _run_bash_completion(bash_file, work_dir, ["vpp", "--config", "scan", "sc"], 3) == ["scan"]
+
+    scan_flags = _run_bash_completion(bash_file, work_dir, ["vpp", "--config", "alpha.toml", "scan", "--"], 4)
+    assert "--file" in scan_flags and "--output" in scan_flags
+    assert "demo" not in scan_flags
+
+    scan_flags_named_scan = _run_bash_completion(bash_file, work_dir, ["vpp", "--config", "scan", "scan", "--"], 4)
+    assert "--file" in scan_flags_named_scan and "--output" in scan_flags_named_scan
+
+    scan_flags_after_dashdash_val = _run_bash_completion(
+        bash_file, work_dir, ["vpp", "--config", "--", "scan", "--"], 4
+    )
+    assert "--file" in scan_flags_after_dashdash_val and "--output" in scan_flags_after_dashdash_val
+
+    assert set(_run_bash_completion(bash_file, work_dir, ["vpp", "--", "--config", ""], 3)) == {
+        "alpha.toml",
+        "beta.toml",
+        "cfgdir",
+    }
+
+    top_flags = _run_bash_completion(bash_file, work_dir, ["vpp", "--config", "alpha.toml", "--"], 3)
+    assert "--config" in top_flags and "--no-config" in top_flags
+    assert "--file" not in top_flags
+
+    assets_nested = _run_bash_completion(bash_file, work_dir, ["vpp", "--config", "alpha.toml", "assets", ""], 4)
+    assert {"compile", "audit", "bootstrap"}.issubset(set(assets_nested))
+
+    # P4P2-C4: Consumed top-level --config value literally named '--config' must complete subcommands, not files.
+    after_consumed_config = _run_bash_completion(bash_file, work_dir, ["vpp", "--config", "--config", ""], 3)
+    assert {"scan", "demo", "intel", "init", "config"}.issubset(set(after_consumed_config))
+    assert "alpha.toml" not in after_consumed_config
+    assert set(_run_bash_completion(bash_file, work_dir, ["vpp", "--config", "--config", "--config", ""], 4)) == {
+        "alpha.toml",
+        "beta.toml",
+        "cfgdir",
+    }
+
+    # P4P2-C4: Subcommand-level value-taking flags must be skipped when detecting nested subcommands and consumed $prev.
+    intel_after_cfg_status = _run_bash_completion(bash_file, work_dir, ["vpp", "intel", "--config", "status", ""], 4)
+    assert set(intel_after_cfg_status) == {"status", "sync"}
+    intel_after_cfg_cfg = _run_bash_completion(bash_file, work_dir, ["vpp", "intel", "--config", "--config", ""], 4)
+    assert set(intel_after_cfg_cfg) == {"status", "sync"}
+    assert set(_run_bash_completion(bash_file, work_dir, ["vpp", "intel", "--config", ""], 3)) == {
+        "alpha.toml",
+        "beta.toml",
+        "cfgdir",
+    }
+    assert set(_run_bash_completion(bash_file, work_dir, ["vpp", "intel", "--nvd", "sync", ""], 4)) == {
+        "status",
+        "sync",
+    }
+    intel_after_nested = _run_bash_completion(bash_file, work_dir, ["vpp", "intel", "--config", "status", "status", "--"], 5)
+    assert "--config" in intel_after_nested and "--json" in intel_after_nested
+
+    # Fish completion assertions for both vpp and vulnparse-pin
+    fish_text = assets["vpp.fish"].read_text(encoding="utf-8")
+    for prog_name in ("vpp", "vulnparse-pin"):
+        assert f"complete -c {prog_name} -n '__vpp_needs_top_option' -l 'config' -r -F -d " in fish_text
+        assert f"complete -c {prog_name} -f -n '__vpp_needs_command' -a 'scan' -d " in fish_text
+        assert f"complete -c {prog_name} -n '__vpp_needs_command' -l 'no-config' -d " in fish_text
+
+    needs_cmd_body = _extract_fish_function(fish_text, "__vpp_needs_command")
+    assert "if __vpp_pending_top_value\n        return 1\n    end" in needs_cmd_body
+    pending_body = _extract_fish_function(fish_text, "__vpp_pending_top_value")
+    assert "contains -- $tok '--config'" in pending_body
+    assert "test $skip_next -eq 1" in pending_body
+
+    for func_name in ("__vpp_active_command", "__vpp_after_double_dash", "__vpp_needs_nested"):
+        body = _extract_fish_function(fish_text, func_name)
+        assert "set -l skip_next 0" in body
+        cfg_pos = body.find("contains -- $tok '--config'")
+        dd_pos = body.find("test \"$tok\" = '--'")
+        assert cfg_pos != -1 and dd_pos != -1 and cfg_pos < dd_pos, (
+            f"{func_name} must skip '--config' value before checking '--'"
+        )
+    active_body = _extract_fish_function(fish_text, "__vpp_active_command")
+    assert active_body.find("contains -- $tok '--config'") < active_body.find("contains -- $tok 'scan'")
+    nested_body = _extract_fish_function(fish_text, "__vpp_needs_nested")
+    assert nested_body.find("contains -- $tok '--config'") < nested_body.find('test "$tok" = "$parent"')
+    assert "case 'intel'" in nested_body
+    assert "set sub_val_flags " in nested_body
+    assert nested_body.find("contains -- $tok $sub_val_flags") < nested_body.find("contains -- $tok $argv")
+    assert "test $skip_next -eq 0" in nested_body
+
+    # Zsh completion assertions
+    zsh_text = assets["_vpp"].read_text(encoding="utf-8")
+    assert re.search(r"'--config\[[^\]]*\]:PATH:_files'", zsh_text) is not None
+    assert "'1:command:->command'" in zsh_text
+    assert "'*::arg:->args'" in zsh_text
+
+
+def test_p4_toplevel_value_global_options_custom_and_empty_parsers(tmp_path: Path) -> None:
+    """Verify choice/dir/non-path value-taking global options and zero-value-option parsers."""
+    gen = _load_cli_asset_generator()
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    (work_dir / "alpha.toml").write_text("", encoding="utf-8")
+    (work_dir / "cfgdir").mkdir()
+
+    # Custom parser with choice, dir, and non-path value-taking global options
+    custom = argparse.ArgumentParser(prog="vpp")
+    custom.add_argument("--env", choices=("dev", "prod"), help="Target env")
+    custom.add_argument("--config-dir", metavar="DIR", help="Config directory")
+    custom.add_argument("--tenant", metavar="ID", help="Tenant identifier")
+    custom_sub = custom.add_subparsers(dest="cmd")
+    custom_scan = custom_sub.add_parser("scan")
+    custom_scan.add_argument("--target", help="Scan target")
+
+    custom_bash = tmp_path / "custom.bash"
+    custom_bash.write_text(gen.render_bash_completion(custom), encoding="utf-8")
+    assert subprocess.run(["bash", "-n", str(custom_bash)], capture_output=True, text=True, check=False).returncode == 0
+    assert set(_run_bash_completion(custom_bash, work_dir, ["vpp", "--env", ""], 2)) == {"dev", "prod"}
+    assert _run_bash_completion(custom_bash, work_dir, ["vpp", "--env=p"], 1) == ["--env=prod"]
+    assert _run_bash_completion(custom_bash, work_dir, ["vpp", "--config-dir", ""], 2) == ["cfgdir"]
+    assert _run_bash_completion(custom_bash, work_dir, ["vpp", "--tenant", ""], 2) == []
+    assert _run_bash_completion(custom_bash, work_dir, ["vpp", "--tenant", "scan", "sc"], 3) == ["scan"]
+
+    custom_fish = gen.render_fish_completion(custom)
+    assert "complete -c vpp -n '__vpp_needs_top_option' -l 'env' -r -f -a 'dev prod' -d 'Target env'" in custom_fish
+    assert (
+        "complete -c vpp -n '__vpp_needs_top_option' -l 'config-dir' -r -f "
+        "-a '(__fish_complete_directories)' -d 'Config directory'"
+    ) in custom_fish
+    assert "complete -c vpp -n '__vpp_needs_top_option' -l 'tenant' -r -f -d 'Tenant identifier'" in custom_fish
+    assert "contains -- $tok '--env' '--config-dir' '--tenant'" in _extract_fish_function(
+        custom_fish, "__vpp_active_command"
+    )
+    assert "if __vpp_pending_top_value\n        return 1\n    end" in _extract_fish_function(
+        custom_fish, "__vpp_needs_command"
+    )
+    assert _run_bash_completion(custom_bash, work_dir, ["vpp", "--env", "--env", ""], 3) == ["scan"]
+    assert _run_bash_completion(custom_bash, work_dir, ["vpp", "--env", "--env=p"], 2) == []
+    assert _run_bash_completion(custom_bash, work_dir, ["vpp", "--env", "--env", "--env=p"], 3) == ["--env=prod"]
+
+    # Zero value-taking global options
+    zero = argparse.ArgumentParser(prog="vpp")
+    zero.add_argument("--verbose", action="store_true", help="Verbose output")
+    zero_sub = zero.add_subparsers(dest="cmd")
+    zero_sub.add_parser("scan")
+
+    zero_bash_text = gen.render_bash_completion(zero)
+    assert 'case "$prev" in' not in zero_bash_text
+    zero_bash = tmp_path / "zero.bash"
+    zero_bash.write_text(zero_bash_text, encoding="utf-8")
+    assert subprocess.run(["bash", "-n", str(zero_bash)], capture_output=True, text=True, check=False).returncode == 0
+    assert _run_bash_completion(zero_bash, work_dir, ["vpp", "--verbose", "sc"], 2) == ["scan"]
+
+    zero_fish = gen.render_fish_completion(zero)
+    assert "skip_next" not in _extract_fish_function(zero_fish, "__vpp_active_command")
+    assert "contains -- '--' $cmd" in _extract_fish_function(zero_fish, "__vpp_after_double_dash")
+    assert "skip_next" not in _extract_fish_function(zero_fish, "__vpp_needs_nested")
+    assert "complete -c vpp -n '__vpp_needs_command' -l 'verbose' -d 'Verbose output'" in zero_fish
+

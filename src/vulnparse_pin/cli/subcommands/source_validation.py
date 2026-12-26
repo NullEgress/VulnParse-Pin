@@ -18,6 +18,7 @@ from vulnparse_pin.cli.errors import VppError
 from vulnparse_pin.cli.subcommands import _cmd_attr
 from vulnparse_pin.cli.subcommands.shared import _select_nvd_en_description
 from vulnparse_pin.core.classes.dataclass import RunContext
+from vulnparse_pin.core.diagnostics import diag_offline_intel_cache
 from vulnparse_pin.io.pfhandler import FilePathError, FilePermissionError
 from vulnparse_pin.storage.db import _check_no_symlinks_or_loops
 from vulnparse_pin.utils.nvdcacher import NVDFeedCache
@@ -211,6 +212,31 @@ def _load_local_nvd_into_cache(
     return loaded_count
 
 
+def _wrap_missing_offline_vpp_error(
+    exc: VppError,
+    *,
+    feed_name: str,
+    raw_path: str,
+    is_offline: bool,
+) -> VppError:
+    """Attach VPP_OFFLINE_INTEL_CACHE_MISSING strictly for genuine missing paths under offline mode."""
+    if exc.diagnostic is not None or not is_offline:
+        return exc
+    if not isinstance(exc.__cause__, FileNotFoundError):
+        return exc
+    try:
+        if os.path.islink(str(Path(raw_path).expanduser())):
+            return exc
+    except OSError:
+        return exc
+    diag = diag_offline_intel_cache(feed_name, raw_path, stale=False)
+    return VppError(
+        f"{exc.message}\n{diag.format_plain()}",
+        exit_code=exc.exit_code,
+        diagnostic=diag,
+    )
+
+
 def _prevalidate_duckdb_source_args(
     ctx: RunContext,
     args: Any,
@@ -239,18 +265,34 @@ def _prevalidate_duckdb_source_args(
                     f"--exploit-db expects a local CSV path, not a URL or 'online': {edb_s}",
                     exit_code=2,
                 )
-            prevalidate_fn(
-                ctx.pfh,
-                edb_s,
-                label="Exploit-DB Input File",
-                require_regular_file=True,
-            )
+            try:
+                prevalidate_fn(
+                    ctx.pfh,
+                    edb_s,
+                    label="Exploit-DB Input File",
+                    require_regular_file=True,
+                )
+            except VppError as exc:
+                wrapped = _wrap_missing_offline_vpp_error(
+                    exc,
+                    feed_name="Exploit-DB",
+                    raw_path=edb_s,
+                    is_offline=(offline_mode or edb_source_mode == "offline"),
+                )
+                if wrapped is not exc:
+                    raise wrapped from exc
+                raise
         elif edb_source_mode == "offline" and not offline_mode and fc is not None:
             cache_edb, _, _ = fc.resolve("exploit_db")
             if not os.path.lexists(str(cache_edb)) and not (
                 cache_edb.parent.exists() and any(cache_edb.parent.glob(f"{cache_edb.name}.tampered.*"))
             ):
-                raise VppError("Offline Exploit-DB source requires --exploit-db PATH.", exit_code=2)
+                diag = diag_offline_intel_cache("Exploit-DB", str(cache_edb), stale=False)
+                raise VppError(
+                    f"Offline Exploit-DB source requires --exploit-db PATH.\n{diag.format_plain()}",
+                    exit_code=2,
+                    diagnostic=diag,
+                )
 
     # NVD
     nvd_override_raw = getattr(args, "nvd_source", None)
@@ -266,7 +308,18 @@ def _prevalidate_duckdb_source_args(
                 exit_code=2,
             )
         if not bool(getattr(args, "no_nvd", False)) and getattr(runtime, "nvd_cache", None) is not None:
-            prevalidate_fn(ctx.pfh, nvd_s, label="NVD Source")
+            try:
+                prevalidate_fn(ctx.pfh, nvd_s, label="NVD Source")
+            except VppError as exc:
+                wrapped = _wrap_missing_offline_vpp_error(
+                    exc,
+                    feed_name="NVD",
+                    raw_path=nvd_s,
+                    is_offline=True,
+                )
+                if wrapped is not exc:
+                    raise wrapped from exc
+                raise
 
     # KEV
     if not bool(getattr(args, "no_kev", False)):
@@ -281,13 +334,24 @@ def _prevalidate_duckdb_source_args(
                     "Online --kev-feed mode cannot be combined with --offline / --kev-source offline.",
                     exit_code=2,
                 )
-            resolve_override_fn(
-                ctx,
-                kev_override,
-                eff_mode=eff_kev_mode,
-                feed_name="KEV",
-                flag_name="--kev-feed",
-            )
+            try:
+                resolve_override_fn(
+                    ctx,
+                    kev_override,
+                    eff_mode=eff_kev_mode,
+                    feed_name="KEV",
+                    flag_name="--kev-feed",
+                )
+            except VppError as exc:
+                wrapped = _wrap_missing_offline_vpp_error(
+                    exc,
+                    feed_name="KEV",
+                    raw_path=str(kev_override).strip(),
+                    is_offline=(eff_kev_mode == "offline"),
+                )
+                if wrapped is not exc:
+                    raise wrapped from exc
+                raise
 
     # EPSS
     if not bool(getattr(args, "no_epss", False)):
@@ -302,13 +366,24 @@ def _prevalidate_duckdb_source_args(
                     "Online --epss-feed mode cannot be combined with --offline / --epss-source offline.",
                     exit_code=2,
                 )
-            resolve_override_fn(
-                ctx,
-                epss_override,
-                eff_mode=eff_epss_mode,
-                feed_name="EPSS",
-                flag_name="--epss-feed",
-            )
+            try:
+                resolve_override_fn(
+                    ctx,
+                    epss_override,
+                    eff_mode=eff_epss_mode,
+                    feed_name="EPSS",
+                    flag_name="--epss-feed",
+                )
+            except VppError as exc:
+                wrapped = _wrap_missing_offline_vpp_error(
+                    exc,
+                    feed_name="EPSS",
+                    raw_path=str(epss_override).strip(),
+                    is_offline=(eff_epss_mode == "offline"),
+                )
+                if wrapped is not exc:
+                    raise wrapped from exc
+                raise
 
     # GHSA
     ghsa_raw = getattr(args, "ghsa", None)
@@ -327,7 +402,18 @@ def _prevalidate_duckdb_source_args(
                 exit_code=2,
             )
         else:
-            prevalidate_fn(ctx.pfh, ghsa_arg, label="GHSA Offline Source")
+            try:
+                prevalidate_fn(ctx.pfh, ghsa_arg, label="GHSA Offline Source")
+            except VppError as exc:
+                wrapped = _wrap_missing_offline_vpp_error(
+                    exc,
+                    feed_name="GHSA",
+                    raw_path=ghsa_arg,
+                    is_offline=True,
+                )
+                if wrapped is not exc:
+                    raise wrapped from exc
+                raise
 
     # OSV
     osv_raw = getattr(args, "osv", None)
@@ -346,12 +432,23 @@ def _prevalidate_duckdb_source_args(
                 f"--osv expects a local path, not a URL or 'online': {osv_eff}",
                 exit_code=2,
             )
-        prevalidate_fn(ctx.pfh, osv_eff, label="OSV Offline Source")
+        try:
+            prevalidate_fn(ctx.pfh, osv_eff, label="OSV Offline Source")
+        except VppError as exc:
+            wrapped = _wrap_missing_offline_vpp_error(
+                exc,
+                feed_name="OSV",
+                raw_path=osv_eff,
+                is_offline=True,
+            )
+            if wrapped is not exc:
+                raise wrapped from exc
+            raise
 
     # Extended Intel local snapshot flags (VulnCheck KEV++ & ENISA EUVD)
-    for flag_label, raw_val, pfh_label in (
-        ("--vulncheck-kev", getattr(args, "vulncheck_kev", None), "VulnCheck KEV++ Snapshot"),
-        ("--euvd", getattr(args, "euvd", None), "ENISA EUVD Snapshot"),
+    for flag_label, raw_val, pfh_label, feed_name in (
+        ("--vulncheck-kev", getattr(args, "vulncheck_kev", None), "VulnCheck KEV++ Snapshot", "VulnCheck"),
+        ("--euvd", getattr(args, "euvd", None), "ENISA EUVD Snapshot", "EUVD"),
     ):
         if raw_val is None:
             continue
@@ -365,10 +462,21 @@ def _prevalidate_duckdb_source_args(
                 f"{flag_label} expects a local snapshot path, not a URL or 'online': {val_s}",
                 exit_code=2,
             )
-        prevalidate_fn(
-            ctx.pfh,
-            val_s,
-            label=pfh_label,
-            forbid_symlinks_always=True,
-            require_regular_file=True,
-        )
+        try:
+            prevalidate_fn(
+                ctx.pfh,
+                val_s,
+                label=pfh_label,
+                forbid_symlinks_always=True,
+                require_regular_file=True,
+            )
+        except VppError as exc:
+            wrapped = _wrap_missing_offline_vpp_error(
+                exc,
+                feed_name=feed_name,
+                raw_path=val_s,
+                is_offline=True,
+            )
+            if wrapped is not exc:
+                raise wrapped from exc
+            raise

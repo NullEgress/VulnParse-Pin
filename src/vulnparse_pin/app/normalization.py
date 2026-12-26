@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 import math
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, Sequence
@@ -125,14 +126,57 @@ def _record_ledger_rejection(
         )
 
 
+def _validator_accepts_raise_error(validate_fn: Any) -> bool:
+    """Return True if a validator's validate() method accepts a raise_error keyword."""
+    try:
+        params = inspect.signature(validate_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "raise_error" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def validate_scanner_input(ctx: Any, scanner_input: Path, *, allow_large: bool = False) -> Path:
-    """Validate scanner input file via FileInputValidator, translating SystemExit into VppError."""
+    """Validate scanner input file via FileInputValidator, preserving exact VppError root causes."""
     validator = FileInputValidator(ctx, scanner_input, allow_large=allow_large)
     try:
+        if _validator_accepts_raise_error(validator.validate):
+            return validator.validate(raise_error=True)
         return validator.validate()
+    except VppError as exc:
+        code = exc.exit_code if isinstance(exc.exit_code, int) and exc.exit_code != 0 else 1
+        diag = getattr(exc, "diagnostic", None) or getattr(validator, "last_diagnostic", None)
+        detail = (exc.message if getattr(exc, "message", None) else str(exc)).strip()
+        if not detail:
+            detail = (getattr(validator, "last_error", None) or "").strip()
+        if detail:
+            prefix = f"Input validation failed for {scanner_input.name}:"
+            if detail.startswith(prefix):
+                if getattr(exc, "diagnostic", None) is None and diag is not None:
+                    raise VppError(detail, exit_code=code, diagnostic=diag) from exc
+                raise
+            raise VppError(f"{prefix} {detail}", exit_code=code, diagnostic=diag) from exc
+        raise VppError(
+            f"Input validation failed for {scanner_input.name}.",
+            exit_code=code,
+            diagnostic=diag,
+        ) from exc
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) and exc.code != 0 else 1
-        raise VppError(f"Input validation failed for {scanner_input.name}.", exit_code=code) from exc
+        diag = getattr(validator, "last_diagnostic", None)
+        detail = (getattr(validator, "last_error", None) or "").strip()
+        if detail:
+            raise VppError(
+                f"Input validation failed for {scanner_input.name}: {detail}",
+                exit_code=code,
+                diagnostic=diag,
+            ) from exc
+        raise VppError(
+            f"Input validation failed for {scanner_input.name}.",
+            exit_code=code,
+            diagnostic=diag,
+        ) from exc
     except (ValueError, TypeError, OSError, RuntimeError) as exc:
         raise VppError(f"Input validation failed for {scanner_input.name}: {exc}", exit_code=1) from exc
 

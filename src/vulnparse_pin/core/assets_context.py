@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import sys
 import threading
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import urlsplit
@@ -35,6 +36,10 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from ruamel.yaml import YAML
 
+from vulnparse_pin.core.diagnostics import (
+    diag_overlay_duplicate_id,
+    diag_overlay_symlink_rejected,
+)
 from vulnparse_pin.core.id import (
     CloudResourceIdentity,
     canonicalize_target_key,
@@ -59,11 +64,20 @@ from vulnparse_pin.storage.db import (
     open_dir_pinned_nofollow,
     open_for_write_non_pfh,
 )
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 _WILDCARD_CHAR = chr(42)
 _GLOB_CHARS = frozenset("\x2a?[")
 _ALLOWED_XDG_HIDDEN_DIRS = frozenset({".local", ".config", ".cache", ".vulnparse-pin"})
-_SAFE_YAML = YAML(typ="safe", pure=True)
+class _ThreadSafeSafeYaml:
+    """Thread-safe wrapper creating a fresh ruamel.yaml safe loader per call."""
+
+    @staticmethod
+    def load(stream: Any) -> Any:
+        return YAML(typ="safe", pure=True).load(stream)
+
+
+_SAFE_YAML = _ThreadSafeSafeYaml()
 _MAX_YAML_CONFIG_BYTES = 32 * 1024 * 1024
 MAX_YAML_OVERLAY_DIR_BYTES = 64 * 1024 * 1024
 _SAFE_FRAGMENT_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
@@ -72,6 +86,7 @@ _PROTECTED_FRAGMENT_FILENAMES = frozenset(
     {
         "config.yaml",
         "config.yml",
+        "vpp.toml",
         "scoring.json",
         "tn_triage.json",
         "decisions.yaml",
@@ -86,6 +101,7 @@ _PROTECTED_NON_DECISION_FILENAMES = frozenset(
         "assets.yml",
         "config.yaml",
         "config.yml",
+        "vpp.toml",
         "scoring.json",
         "tn_triage.json",
     }
@@ -105,6 +121,7 @@ _PROTECTED_FRAGMENT_SUFFIXES = (
     ".tmp",
     ".lock",
     ".json",
+    ".toml",
     ".tar",
     ".gz",
     ".tgz",
@@ -146,27 +163,461 @@ def _normalize_forensic_evidence(raw: Any) -> Optional[Dict[str, Any]]:
         val = raw.get(key)
         if val is None:
             continue
-        text = str(val).strip()
+        text = sanitize_terminal_text(val, multiline=False).strip()
         if text:
             out[key] = text
     for key in sorted(raw.keys()):
         if key not in out and raw[key] is not None:
-            out[str(key)] = raw[key]
+            raw_v = raw[key]
+            out[str(key)] = sanitize_terminal_text(raw_v, multiline=False).strip() if isinstance(raw_v, str) else raw_v
     return out if out else None
 
 
 def make_deterministic_decision_id(cve_or_rule_id: str, asset_pattern: str) -> str:
     """Generate a deterministic, collision-resistant decision ID with a short SHA-256 suffix."""
-    raw_key = f"{str(cve_or_rule_id).strip().lower()}|{str(asset_pattern).strip().lower()}"
+    clean_cve = sanitize_terminal_text(cve_or_rule_id, multiline=False).strip()
+    clean_asset = sanitize_terminal_text(asset_pattern, multiline=False).strip()
+    raw_key = f"{clean_cve.lower()}|{clean_asset.lower()}"
     digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:8]
     raw_slug = re.sub(
         r"[^a-z0-9]+",
         "-",
-        f"{cve_or_rule_id}-{asset_pattern}".lower(),
+        f"{clean_cve}-{clean_asset}".lower(),
     ).strip("-")[:36]
     if raw_slug:
         return f"dec-{raw_slug}-{digest}"
     return f"dec-{digest}"
+
+
+def _norm_path_for_compare(p: Path) -> Path:
+    """Case-normalize a Path on darwin/nt so protected-path checks cannot be bypassed by case."""
+    if os.name == "nt" or sys.platform == "darwin":
+        return Path(os.path.normcase(str(p)).lower())
+    return p
+
+
+def _fn_accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
+    """Return True if callable `fn` accepts `kwarg_name` explicitly or via VAR_KEYWORD."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg_name:
+            return True
+    return False
+
+
+def collect_workspace_config_protected_targets(
+    workspace_cfg: Any = None,
+    workspace_config_path: Optional[Union[str, Path]] = None,
+    *,
+    include_output_dir: bool = False,
+    include_decisions: bool = False,
+    include_monolithic_decisions: bool = False,
+) -> Tuple[Tuple[Path, ...], Tuple[Path, ...], Optional[Path]]:
+    """
+    Collect canonical protected file paths, protected directories, and workspace_root
+    from a loaded WorkspaceConfig and/or explicit workspace_config_path.
+    """
+    protected_paths: List[Path] = []
+    protected_dirs: List[Path] = []
+    seen_paths: Set[Path] = set()
+    seen_dirs: Set[Path] = set()
+
+    def _add_path(raw: Optional[Union[str, Path]], *, anchor_root: Optional[Path] = None) -> Optional[Path]:
+        if raw is None or not str(raw).strip():
+            return None
+        p_exp = Path(str(raw)).expanduser()
+        if anchor_root is not None and not p_exp.is_absolute():
+            p_exp = anchor_root / p_exp
+        p_abs = Path(os.path.normpath(os.path.abspath(str(p_exp))))
+        p_res = p_exp.resolve(strict=False)
+        for cand in (p_abs, p_res):
+            key = _norm_path_for_compare(cand)
+            if key not in seen_paths:
+                seen_paths.add(key)
+                protected_paths.append(cand)
+        return p_res
+
+    def _add_dir(raw: Optional[Union[str, Path]], *, anchor_root: Optional[Path] = None) -> Optional[Path]:
+        if raw is None or not str(raw).strip():
+            return None
+        d_exp = Path(str(raw)).expanduser()
+        if anchor_root is not None and not d_exp.is_absolute():
+            d_exp = anchor_root / d_exp
+        d_abs = Path(os.path.normpath(os.path.abspath(str(d_exp))))
+        d_res = d_exp.resolve(strict=False)
+        for cand in (d_abs, d_res):
+            key = _norm_path_for_compare(cand)
+            if key not in seen_dirs:
+                seen_dirs.add(key)
+                protected_dirs.append(cand)
+        return d_res
+
+    def _is_existing_dir(p: Path) -> bool:
+        try:
+            return stat.S_ISDIR(os.lstat(str(p)).st_mode)
+        except OSError:
+            return False
+
+    def _is_existing_reg(p: Path) -> bool:
+        try:
+            return stat.S_ISREG(os.lstat(str(p)).st_mode)
+        except OSError:
+            return False
+
+    workspace_root: Optional[Path] = None
+    if workspace_cfg is not None:
+        raw_root = getattr(workspace_cfg, "workspace_root", None)
+        if raw_root is not None and str(raw_root).strip():
+            workspace_root = Path(str(raw_root)).expanduser().resolve(strict=False)
+        raw_cfg_p = getattr(workspace_cfg, "config_path", None)
+        cfg_res = _add_path(raw_cfg_p)
+        if workspace_root is None and cfg_res is not None:
+            workspace_root = cfg_res.parent
+
+    wcp_res = _add_path(workspace_config_path)
+    if workspace_root is None and wcp_res is not None:
+        workspace_root = wcp_res.parent
+
+    if workspace_root is not None:
+        _add_path(workspace_root / "vpp.toml")
+        if workspace_config_path is not None and str(workspace_config_path).strip():
+            wcp_abs = Path(
+                os.path.normpath(os.path.abspath(str(Path(str(workspace_config_path)).expanduser())))
+            )
+            _add_path(wcp_abs.parent / "vpp.toml")
+
+    if workspace_cfg is not None:
+        raw_db = getattr(workspace_cfg, "db", None)
+        if raw_db is not None and str(raw_db).strip():
+            db_exp = Path(str(raw_db)).expanduser()
+            if workspace_root is not None and not db_exp.is_absolute():
+                db_exp = workspace_root / db_exp
+            for db_cand in (
+                Path(os.path.normpath(os.path.abspath(str(db_exp)))),
+                db_exp.resolve(strict=False),
+            ):
+                _add_path(db_cand)
+                _add_path(Path(f"{db_cand}.wal"))
+                _add_path(Path(f"{db_cand}.tmp"))
+
+        raw_assets = getattr(workspace_cfg, "assets", None)
+        if raw_assets is not None and str(raw_assets).strip():
+            assets_str = str(raw_assets).strip()
+            assets_res = _add_path(assets_str, anchor_root=workspace_root)
+            assets_exp = Path(assets_str).expanduser()
+            if workspace_root is not None and not assets_exp.is_absolute():
+                assets_exp = workspace_root / assets_exp
+            assets_is_existing_dir = _is_existing_dir(assets_exp) or (
+                assets_res is not None and _is_existing_dir(assets_res)
+            )
+            assets_is_existing_reg = _is_existing_reg(assets_exp) or (
+                assets_res is not None and _is_existing_reg(assets_res)
+            )
+            if (
+                assets_is_existing_dir
+                or assets_str.replace("\\", "/").endswith("/")
+                or assets_exp.name.lower().endswith(".d")
+                or (
+                    not assets_is_existing_reg
+                    and not assets_exp.name.lower().endswith(_YAML_OVERLAY_EXTENSIONS)
+                )
+            ):
+                _add_dir(assets_str, anchor_root=workspace_root)
+
+        if include_decisions or include_monolithic_decisions:
+            raw_decisions = getattr(workspace_cfg, "decisions", None)
+            if raw_decisions is not None and str(raw_decisions).strip():
+                dec_str = str(raw_decisions).strip()
+                dec_exp = Path(dec_str).expanduser()
+                if workspace_root is not None and not dec_exp.is_absolute():
+                    dec_exp = workspace_root / dec_exp
+                dec_res = dec_exp.resolve(strict=False)
+                dec_is_existing_dir = _is_existing_dir(dec_exp) or _is_existing_dir(dec_res)
+                dec_is_existing_reg = _is_existing_reg(dec_exp) or _is_existing_reg(dec_res)
+                dec_has_trailing_sep = dec_str.replace("\\", "/").endswith("/")
+                dec_name_low = dec_exp.name.lower()
+                dec_has_yaml_ext = dec_name_low.endswith(_YAML_OVERLAY_EXTENSIONS)
+                if include_decisions:
+                    _add_path(dec_str, anchor_root=workspace_root)
+                    if (
+                        dec_is_existing_dir
+                        or dec_has_trailing_sep
+                        or dec_name_low.endswith(".d")
+                        or (not dec_is_existing_reg and not dec_has_yaml_ext)
+                    ):
+                        _add_dir(dec_str, anchor_root=workspace_root)
+                elif include_monolithic_decisions:
+                    if (
+                        not dec_is_existing_dir
+                        and not dec_has_trailing_sep
+                        and not dec_name_low.endswith(".d")
+                        and (dec_is_existing_reg or dec_has_yaml_ext)
+                    ):
+                        _add_path(dec_str, anchor_root=workspace_root)
+
+        raw_vex = getattr(workspace_cfg, "vex", None)
+        if raw_vex:
+            vex_seq = [raw_vex] if isinstance(raw_vex, (str, Path)) else list(raw_vex)
+            for v_item in vex_seq:
+                if v_item is None or not str(v_item).strip():
+                    continue
+                v_res = _add_path(v_item, anchor_root=workspace_root)
+                v_exp = Path(str(v_item)).expanduser()
+                if workspace_root is not None and not v_exp.is_absolute():
+                    v_exp = workspace_root / v_exp
+                if _is_existing_dir(v_exp) or (v_res is not None and _is_existing_dir(v_res)):
+                    _add_dir(v_item, anchor_root=workspace_root)
+
+        raw_intel = getattr(workspace_cfg, "intel_cache_dir", None)
+        if raw_intel is not None and str(raw_intel).strip():
+            _add_path(raw_intel, anchor_root=workspace_root)
+            _add_dir(raw_intel, anchor_root=workspace_root)
+
+        if include_output_dir:
+            raw_out = getattr(workspace_cfg, "output_dir", None)
+            if raw_out is not None and str(raw_out).strip():
+                _add_path(raw_out, anchor_root=workspace_root)
+                _add_dir(raw_out, anchor_root=workspace_root)
+
+    return tuple(protected_paths), tuple(protected_dirs), workspace_root
+
+
+def assert_workspace_output_target_not_protected(
+    target_path: Union[Path, str],
+    *,
+    label: str = "Output Target",
+    is_dir: bool = False,
+    child_rel_paths: Sequence[str] = (),
+    workspace_config: Any = None,
+    workspace_config_path: Optional[Union[Path, str]] = None,
+    db_path: Optional[Union[Path, str]] = None,
+    assets_path: Optional[Union[Path, str]] = None,
+    decisions_path: Optional[Union[Path, str]] = None,
+    config_dirs: Sequence[Optional[Union[Path, str]]] = (),
+    config_files: Sequence[Optional[Union[Path, str]]] = (),
+    cfg_yaml: Any = None,
+    extra_protected_paths: Sequence[Optional[Union[Path, str]]] = (),
+    extra_protected_dirs: Sequence[Optional[Union[Path, str]]] = (),
+) -> Path:
+    """
+    Fail-closed guard preventing CLI/export/triage output files and directories from overwriting
+    or overlapping protected workspace targets (``vpp.toml``, explicit ``--config``, active DuckDB
+    storage + ``.wal``/``.tmp``, assets, decisions, VEX inputs, ``intel_cache_dir``, and config files).
+    """
+    if target_path is None:
+        raise ValueError(f"{label} path must not be None.")
+    raw_str = os.fspath(target_path) if isinstance(target_path, os.PathLike) else str(target_path)
+    if not isinstance(raw_str, str) or not raw_str.strip() or "\x00" in raw_str:
+        raise ValueError(f"{label} path must be a non-empty string without NUL bytes.")
+
+    raw_p = Path(raw_str.strip()).expanduser()
+    protected_paths: List[Path] = []
+    protected_dirs: List[Path] = []
+    seen_paths: Set[Path] = set()
+    seen_dirs: Set[Path] = set()
+
+    def _is_existing_dir(p: Path) -> bool:
+        try:
+            return stat.S_ISDIR(os.lstat(str(p)).st_mode)
+        except OSError:
+            return False
+
+    def _is_existing_reg(p: Path) -> bool:
+        try:
+            return stat.S_ISREG(os.lstat(str(p)).st_mode)
+        except OSError:
+            return False
+
+    def _add_path(raw: Optional[Union[Path, str]], *, anchor_root: Optional[Path] = None) -> Optional[Path]:
+        if raw is None or not str(raw).strip():
+            return None
+        p_exp = Path(str(raw)).expanduser()
+        if anchor_root is not None and not p_exp.is_absolute():
+            p_exp = anchor_root / p_exp
+        p_abs = Path(os.path.normpath(os.path.abspath(str(p_exp))))
+        p_res = p_exp.resolve(strict=False)
+        for cand in (p_abs, p_res):
+            key = _norm_path_for_compare(cand)
+            if key not in seen_paths:
+                seen_paths.add(key)
+                protected_paths.append(cand)
+        return p_res
+
+    def _add_dir(raw: Optional[Union[Path, str]], *, anchor_root: Optional[Path] = None) -> Optional[Path]:
+        if raw is None or not str(raw).strip():
+            return None
+        d_exp = Path(str(raw)).expanduser()
+        if anchor_root is not None and not d_exp.is_absolute():
+            d_exp = anchor_root / d_exp
+        d_abs = Path(os.path.normpath(os.path.abspath(str(d_exp))))
+        d_res = d_exp.resolve(strict=False)
+        for cand in (d_abs, d_res):
+            key = _norm_path_for_compare(cand)
+            if key not in seen_dirs:
+                seen_dirs.add(key)
+                protected_dirs.append(cand)
+        return d_res
+
+    def _add_path_and_maybe_dir(
+        raw: Optional[Union[Path, str]], *, anchor_root: Optional[Path] = None
+    ) -> None:
+        if raw is None or not str(raw).strip():
+            return
+        raw_s = str(raw).strip()
+        p_res = _add_path(raw_s, anchor_root=anchor_root)
+        p_exp = Path(raw_s).expanduser()
+        if anchor_root is not None and not p_exp.is_absolute():
+            p_exp = anchor_root / p_exp
+        is_reg = _is_existing_reg(p_exp) or (p_res is not None and _is_existing_reg(p_res))
+        if (
+            raw_s.replace("\\", "/").endswith("/")
+            or p_exp.name.lower().endswith(".d")
+            or _is_existing_dir(p_exp)
+            or (p_res is not None and _is_existing_dir(p_res))
+            or (not is_reg and not p_exp.name.lower().endswith(_YAML_OVERLAY_EXTENSIONS))
+        ):
+            _add_dir(raw_s, anchor_root=anchor_root)
+
+    ws_p_paths, ws_p_dirs, ws_root = collect_workspace_config_protected_targets(
+        workspace_config,
+        workspace_config_path,
+        include_output_dir=False,
+        include_decisions=True,
+    )
+    for ws_pp in ws_p_paths:
+        _add_path(ws_pp)
+    for ws_pd in ws_p_dirs:
+        _add_dir(ws_pd)
+
+    db_parents: List[Path] = []
+    if db_path is not None and str(db_path).strip():
+        db_exp = Path(str(db_path)).expanduser()
+        for db_cand in (
+            Path(os.path.normpath(os.path.abspath(str(db_exp)))),
+            db_exp.resolve(strict=False),
+        ):
+            _add_path(db_cand)
+            _add_path(Path(f"{db_cand}.wal"))
+            _add_path(Path(f"{db_cand}.tmp"))
+            if db_cand.parent not in db_parents:
+                db_parents.append(db_cand.parent)
+
+    _add_path_and_maybe_dir(assets_path)
+    _add_path_and_maybe_dir(decisions_path)
+
+    for cf in config_files:
+        _add_path(cf)
+
+    std_cfg_names = ("config.yaml", "config.yml", "scoring.json", "tn_triage.json", "vpp.toml")
+    anchor_bases: List[Path] = []
+    seen_bases: Set[Path] = set()
+
+    def _register_cfg_dir(raw_dir: Optional[Union[Path, str]]) -> None:
+        if raw_dir is None or not str(raw_dir).strip():
+            return
+        d_exp = Path(str(raw_dir)).expanduser()
+        for d_cand in (
+            Path(os.path.normpath(os.path.abspath(str(d_exp)))),
+            d_exp.resolve(strict=False),
+        ):
+            for fname in std_cfg_names:
+                _add_path(d_cand / fname)
+            base_key = _norm_path_for_compare(d_cand)
+            if base_key not in seen_bases:
+                seen_bases.add(base_key)
+                anchor_bases.append(d_cand)
+
+    if ws_root is not None:
+        _register_cfg_dir(ws_root)
+    for cd in config_dirs:
+        _register_cfg_dir(cd)
+    for db_par in db_parents:
+        _register_cfg_dir(db_par)
+
+    if isinstance(cfg_yaml, dict) and anchor_bases:
+        cfg_p_paths, cfg_p_dirs, cfg_dec_dirs = collect_cfg_yaml_protected_targets(
+            cfg_yaml,
+            anchor_bases=anchor_bases,
+        )
+        for cp in cfg_p_paths:
+            _add_path(cp)
+        for cd_item in (*cfg_p_dirs, *cfg_dec_dirs):
+            _add_path(cd_item)
+            _add_dir(cd_item)
+
+    for ep in extra_protected_paths:
+        _add_path(ep)
+    for ed in extra_protected_dirs:
+        _add_path(ed)
+        _add_dir(ed)
+
+    prot_path_cmps: List[Tuple[Path, Path]] = [
+        (_norm_path_for_compare(p), p) for p in protected_paths
+    ]
+    prot_dir_cmps: List[Tuple[Path, Path]] = [
+        (_norm_path_for_compare(d), d) for d in protected_dirs
+    ]
+    prot_path_set: Set[Path] = {cmp_p for cmp_p, _ in prot_path_cmps}
+
+    def _check_candidate(cand_raw: Path, *, cand_label: str, cand_is_dir: bool) -> None:
+        cand_abs = Path(os.path.normpath(os.path.abspath(str(cand_raw))))
+        cand_res = cand_raw.resolve(strict=False)
+        for cand_t in (cand_res, cand_abs):
+            for anc in (cand_t, *cand_t.parents):
+                anc_cmp = _norm_path_for_compare(anc)
+                anc_low = anc.name.lower()
+                if anc_cmp in prot_path_set:
+                    raise ValueError(
+                        f"Refusing protected workspace path '{anc.name}' for {cand_label}: {cand_t}"
+                    )
+                if anc_low == "vpp.toml" or anc.suffix.lower() == ".toml":
+                    raise ValueError(
+                        f"Refusing protected workspace config path '{anc.name}' for {cand_label}: {cand_t}"
+                    )
+                if anc_low in ("assets.d", "decisions.d"):
+                    raise ValueError(
+                        f"Refusing protected workspace directory '{anc.name}' for {cand_label}: {cand_t}"
+                    )
+            cand_cmp = _norm_path_for_compare(cand_t)
+            for pdir_cmp, pdir_orig in prot_dir_cmps:
+                if cand_cmp == pdir_cmp or cand_cmp.is_relative_to(pdir_cmp):
+                    raise ValueError(
+                        f"Refusing protected workspace directory '{pdir_orig.name}' for {cand_label}: {cand_t}"
+                    )
+                if cand_is_dir and pdir_cmp.is_relative_to(cand_cmp):
+                    raise ValueError(
+                        f"Refusing output directory conflicting with protected workspace directory "
+                        f"'{pdir_orig.name}' for {cand_label}: {cand_t}"
+                    )
+            for pp_cmp, pp_orig in prot_path_cmps:
+                if cand_cmp == pp_cmp or cand_cmp.is_relative_to(pp_cmp):
+                    raise ValueError(
+                        f"Refusing protected workspace path '{pp_orig.name}' for {cand_label}: {cand_t}"
+                    )
+                if pp_cmp.is_relative_to(cand_cmp):
+                    raise ValueError(
+                        f"Refusing {cand_label} conflicting with protected workspace path "
+                        f"'{pp_orig.name}': {cand_t}"
+                    )
+
+    _check_candidate(raw_p, cand_label=label, cand_is_dir=is_dir)
+
+    for rel in child_rel_paths:
+        rel_s = str(rel or "").strip().replace("\\", "/")
+        if not rel_s:
+            continue
+        if "\x00" in rel_s:
+            raise ValueError(f"Refusing NUL byte in planned child path for {label}: {rel!r}")
+        parts = [seg for seg in rel_s.split("/") if seg and seg != "."]
+        if not parts or any(seg == ".." for seg in parts):
+            raise ValueError(f"Refusing traversal in planned child path for {label}: {rel!r}")
+        child_raw = raw_p / Path(*parts)
+        _check_candidate(child_raw, cand_label=f"{label} child '{rel_s}'", cand_is_dir=True)
+
+    return raw_p.resolve(strict=False)
 
 
 def _validate_raw_yaml_path(path: Union[Path, str], *, label: str) -> Path:
@@ -196,10 +647,14 @@ def _assert_same_inode_non_symlink(
         checked_st = os.lstat(checked_path)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            raise ValueError(f"Refusing symlink loop in {label}: {checked_path}") from exc
+            raise ValueError(
+                _append_symlink_diag(f"Refusing symlink loop in {label}: {checked_path}", label, checked_path)
+            ) from exc
         raise ValueError(f"Could not inspect {label}: {checked_path} ({exc})") from exc
     if stat.S_ISLNK(checked_st.st_mode):
-        raise ValueError(f"Refusing symlink {label}: {checked_path}")
+        raise ValueError(
+            _append_symlink_diag(f"Refusing symlink {label}: {checked_path}", label, checked_path)
+        )
     if expect_dir:
         if not stat.S_ISDIR(checked_st.st_mode):
             raise ValueError(f"Refusing non-directory for {label}: {checked_path}")
@@ -220,6 +675,8 @@ def assert_fragment_target_not_protected(
     protected_dirs: Sequence[Optional[Union[Path, str]]] = (),
     base_dir: Optional[Union[Path, str]] = None,
     allow_dir_target: bool = False,
+    workspace_config: Any = None,
+    workspace_config_path: Optional[Union[Path, str]] = None,
 ) -> Path:
     """
     Fail-closed guard preventing GitOps fragment outputs/directories from overwriting dotfiles,
@@ -230,12 +687,17 @@ def assert_fragment_target_not_protected(
         raise ValueError(f"Refusing hidden or invalid {label} path: {raw_path}")
 
     abs_target = raw_path.resolve(strict=False)
+    norm_abs = Path(os.path.normpath(os.path.abspath(str(raw_path))))
     if not abs_target.name:
         raise ValueError(f"Refusing root path for {label}: {abs_target}")
 
-    rel_parts = abs_target.parts[1:] if abs_target.anchor else abs_target.parts
-    if any(part.lower() == ".git" for part in rel_parts):
-        raise ValueError(f"Refusing '.git' path component for {label}: {abs_target}")
+    for cand_t in (abs_target, norm_abs):
+        rel_parts = cand_t.parts[1:] if cand_t.anchor else cand_t.parts
+        if any(part.lower() == ".git" for part in rel_parts):
+            raise ValueError(f"Refusing '.git' path component for {label}: {cand_t}")
+        for anc in (cand_t, *cand_t.parents):
+            if anc.name.lower() == "vpp.toml" or anc.suffix.lower() == ".toml":
+                raise ValueError(f"Refusing protected config path '{anc.name}' for {label}: {cand_t}")
 
     if base_dir is not None and str(base_dir).strip():
         base_abs = Path(str(base_dir)).expanduser().resolve(strict=False)
@@ -295,27 +757,46 @@ def assert_fragment_target_not_protected(
     if not allow_dir_target and not name_low.endswith(_YAML_OVERLAY_EXTENSIONS):
         raise ValueError(f"{label} must end with .yaml or .yml: {abs_target}")
 
+    target_cands_cmp = (_norm_path_for_compare(abs_target), _norm_path_for_compare(norm_abs))
+    ws_p_paths, ws_p_dirs, _ = collect_workspace_config_protected_targets(
+        workspace_config,
+        workspace_config_path,
+        include_monolithic_decisions=True,
+    )
+    for ws_prot in (*ws_p_paths, *ws_p_dirs):
+        ws_cmp = _norm_path_for_compare(ws_prot)
+        for tc in target_cands_cmp:
+            if tc == ws_cmp or tc.is_relative_to(ws_cmp) or ws_cmp.is_relative_to(tc):
+                raise ValueError(
+                    f"Refusing protected workspace config path for {label}: "
+                    f"{abs_target} conflicts with {ws_prot}"
+                )
+
     for raw_prot in protected_paths:
         if raw_prot is None or not str(raw_prot).strip():
             continue
         p_exp = Path(str(raw_prot)).expanduser()
-        candidates = (Path(os.path.abspath(str(p_exp))), p_exp.resolve(strict=False))
+        candidates = (Path(os.path.normpath(os.path.abspath(str(p_exp)))), p_exp.resolve(strict=False))
         for norm_pp in candidates:
-            if abs_target == norm_pp or abs_target.is_relative_to(norm_pp):
-                raise ValueError(
-                    f"Refusing protected path for {label}: {abs_target} conflicts with {norm_pp}"
-                )
+            norm_pp_cmp = _norm_path_for_compare(norm_pp)
+            for tc in target_cands_cmp:
+                if tc == norm_pp_cmp or tc.is_relative_to(norm_pp_cmp):
+                    raise ValueError(
+                        f"Refusing protected path for {label}: {abs_target} conflicts with {norm_pp}"
+                    )
 
     for raw_pdir in protected_dirs:
         if raw_pdir is None or not str(raw_pdir).strip():
             continue
         d_exp = Path(str(raw_pdir)).expanduser()
-        candidates = (Path(os.path.abspath(str(d_exp))), d_exp.resolve(strict=False))
+        candidates = (Path(os.path.normpath(os.path.abspath(str(d_exp)))), d_exp.resolve(strict=False))
         for norm_pd in candidates:
-            if abs_target == norm_pd or abs_target.is_relative_to(norm_pd):
-                raise ValueError(
-                    f"Refusing protected directory for {label}: {abs_target} conflicts with {norm_pd}"
-                )
+            norm_pd_cmp = _norm_path_for_compare(norm_pd)
+            for tc in target_cands_cmp:
+                if tc == norm_pd_cmp or tc.is_relative_to(norm_pd_cmp):
+                    raise ValueError(
+                        f"Refusing protected directory for {label}: {abs_target} conflicts with {norm_pd}"
+                    )
 
     return abs_target
 
@@ -507,6 +988,8 @@ def assert_decision_target_not_protected(
     workspace_root: Optional[Union[Path, str]] = None,
     assets_path: Optional[Union[Path, str]] = None,
     config_dirs: Sequence[Optional[Union[Path, str]]] = (),
+    workspace_config: Any = None,
+    workspace_config_path: Optional[Union[Path, str]] = None,
 ) -> Path:
     """
     Shared fail-closed guard for ALL decision writers (CLI, MCP, GUI, fragment/upsert helpers):
@@ -534,6 +1017,11 @@ def assert_decision_target_not_protected(
             raise ValueError(f"Refusing '.git' path component for {label}: {cand_t}")
         if any(part.lower() == "assets.d" for part in rel_parts):
             raise ValueError(f"Refusing protected 'assets.d' target for {label}: {cand_t}")
+        for anc in (cand_t, *cand_t.parents):
+            if anc.name.lower() == "vpp.toml" or anc.suffix.lower() == ".toml":
+                raise ValueError(
+                    f"Refusing protected config path '{anc.name}' for {label}: {cand_t}"
+                )
 
     name_low = abs_target.name.lower()
     if name_low in _PROTECTED_NON_DECISION_FILENAMES:
@@ -595,8 +1083,13 @@ def assert_decision_target_not_protected(
         _add_sdir(db_res.parent / "data" / "versions" / _vpp_version / "config")
     else:
         db_res = None
-    if workspace_root is not None and str(workspace_root).strip():
-        ws_res = Path(str(workspace_root)).expanduser().resolve(strict=False)
+    ws_p_paths, ws_p_dirs, ws_root_from_cfg = collect_workspace_config_protected_targets(
+        workspace_config,
+        workspace_config_path,
+    )
+    eff_ws_root = workspace_root if (workspace_root is not None and str(workspace_root).strip()) else ws_root_from_cfg
+    if eff_ws_root is not None and str(eff_ws_root).strip():
+        ws_res = Path(str(eff_ws_root)).expanduser().resolve(strict=False)
         _add_sdir(ws_res)
         _add_sdir(ws_res / "data" / "versions" / _vpp_version / "config")
     for raw_cd in config_dirs:
@@ -616,6 +1109,8 @@ def assert_decision_target_not_protected(
         prot_dirs_all.append(sdir / "assets.d")
     if db_res is not None:
         prot_paths_all.extend((db_res, Path(f"{db_res}.wal"), Path(f"{db_res}.tmp")))
+    if workspace_config_path is not None and str(workspace_config_path).strip():
+        prot_paths_all.append(workspace_config_path)
     if assets_path is not None and str(assets_path).strip():
         ap_raw = Path(str(assets_path)).expanduser()
         ap_res = ap_raw.resolve(strict=False)
@@ -636,12 +1131,22 @@ def assert_decision_target_not_protected(
     prot_paths_all.extend(cfg_a_paths)
     prot_dirs_all.extend(cfg_a_dirs)
 
-    target_cands = (abs_target, norm_abs)
+    target_cands_cmp = (_norm_path_for_compare(abs_target), _norm_path_for_compare(norm_abs))
+    for ws_prot in (*ws_p_paths, *ws_p_dirs):
+        ws_cmp = _norm_path_for_compare(ws_prot)
+        for tc in target_cands_cmp:
+            if tc == ws_cmp or tc.is_relative_to(ws_cmp) or ws_cmp.is_relative_to(tc):
+                raise ValueError(
+                    f"Refusing protected workspace config path for {label}: "
+                    f"{abs_target} conflicts with {ws_prot}"
+                )
+
     for raw_prot in prot_paths_all:
         p_exp = Path(str(raw_prot)).expanduser()
         for norm_pp in (Path(os.path.normpath(os.path.abspath(str(p_exp)))), p_exp.resolve(strict=False)):
-            for tc in target_cands:
-                if tc == norm_pp or tc.is_relative_to(norm_pp):
+            norm_pp_cmp = _norm_path_for_compare(norm_pp)
+            for tc in target_cands_cmp:
+                if tc == norm_pp_cmp or tc.is_relative_to(norm_pp_cmp):
                     raise ValueError(
                         f"Refusing protected path for {label}: {abs_target} conflicts with {norm_pp}"
                     )
@@ -649,8 +1154,9 @@ def assert_decision_target_not_protected(
     for raw_pdir in prot_dirs_all:
         d_exp = Path(str(raw_pdir)).expanduser()
         for norm_pd in (Path(os.path.normpath(os.path.abspath(str(d_exp)))), d_exp.resolve(strict=False)):
-            for tc in target_cands:
-                if tc == norm_pd or tc.is_relative_to(norm_pd):
+            norm_pd_cmp = _norm_path_for_compare(norm_pd)
+            for tc in target_cands_cmp:
+                if tc == norm_pd_cmp or tc.is_relative_to(norm_pd_cmp):
                     raise ValueError(
                         f"Refusing protected directory for {label}: {abs_target} conflicts with {norm_pd}"
                     )
@@ -667,6 +1173,8 @@ def prevalidate_emit_decision_target(
     check_sym_fn: Any = _check_no_symlinks_or_loops,
     assert_frag_fn: Any = assert_fragment_target_not_protected,
     authorize_write: bool = True,
+    workspace_config: Any = None,
+    workspace_config_path: Optional[Union[str, Path]] = None,
 ) -> Tuple[Path, bool, List[Any], List[Any], Optional[Path]]:
     """Fail-closed pre-validation of `--emit-decision-fragment` without mkdir or snapshotting protected files."""
     from vulnparse_pin.app.runtime_helpers import (
@@ -703,13 +1211,30 @@ def prevalidate_emit_decision_target(
     else:
         is_dir_target = raw_target.name.endswith(".d")
 
+    eff_ws_cfg_obj = (
+        workspace_config
+        if workspace_config is not None
+        else getattr(runtime, "workspace_config", None)
+    )
+    eff_ws_cfg = (
+        workspace_config_path
+        if workspace_config_path is not None
+        else getattr(runtime, "workspace_config_path", None)
+    )
+    ws_p_paths, ws_p_dirs, ws_root_cfg = collect_workspace_config_protected_targets(
+        eff_ws_cfg_obj,
+        eff_ws_cfg,
+        include_monolithic_decisions=True,
+    )
     protected_paths: List[Any] = [
         db_arg,
         getattr(runtime, "cfg_yaml_path", None),
         getattr(runtime, "cfg_score_path", None),
         getattr(runtime, "cfg_topn_path", None),
+        eff_ws_cfg,
+        *ws_p_paths,
     ]
-    protected_dirs: List[Any] = [Path.cwd() / "assets.d"]
+    protected_dirs: List[Any] = [Path.cwd() / "assets.d", *ws_p_dirs]
     rt_paths = getattr(runtime, "paths", None)
     if rt_paths is not None and getattr(rt_paths, "config_dir", None) is not None:
         protected_dirs.append(rt_paths.config_dir / "assets.d")
@@ -763,13 +1288,35 @@ def prevalidate_emit_decision_target(
         if cand_abs.is_relative_to(root_abs):
             base_dir = root_abs
 
-    assert_frag_fn(
+    frag_assert_kwargs: Dict[str, Any] = {
+        "label": "Decision Fragment Directory" if is_dir_target else "Decision Fragment",
+        "protected_paths": protected_paths,
+        "protected_dirs": protected_dirs,
+        "base_dir": base_dir,
+        "allow_dir_target": is_dir_target,
+    }
+    if _fn_accepts_kwarg(assert_frag_fn, "workspace_config"):
+        frag_assert_kwargs["workspace_config"] = eff_ws_cfg_obj
+    if _fn_accepts_kwarg(assert_frag_fn, "workspace_config_path"):
+        frag_assert_kwargs["workspace_config_path"] = eff_ws_cfg
+    assert_frag_fn(raw_target, **frag_assert_kwargs)
+    assert_decision_target_not_protected(
         raw_target,
         label="Decision Fragment Directory" if is_dir_target else "Decision Fragment",
+        allow_dir_target=is_dir_target,
+        require_dir_target=is_dir_target,
         protected_paths=protected_paths,
         protected_dirs=protected_dirs,
-        base_dir=base_dir,
-        allow_dir_target=is_dir_target,
+        db_path=db_arg,
+        workspace_root=getattr(pfh, "root_dir", None) or ws_root_cfg,
+        assets_path=getattr(eff_ws_cfg_obj, "assets", None),
+        config_dirs=(
+            (rt_paths.config_dir,)
+            if rt_paths is not None and getattr(rt_paths, "config_dir", None) is not None
+            else ()
+        ),
+        workspace_config=eff_ws_cfg_obj,
+        workspace_config_path=eff_ws_cfg,
     )
     if authorize_write:
         if is_dir_target:
@@ -777,6 +1324,12 @@ def prevalidate_emit_decision_target(
         else:
             authorize_uncreated_output_path(pfh, raw_target, label="Decision Fragment")
     return raw_target, is_dir_target, protected_paths, protected_dirs, base_dir
+
+
+def _append_symlink_diag(message: str, label: str, target_path: Union[Path, str]) -> str:
+    if "[VPP_OVERLAY_SYMLINK_REJECTED]" in message:
+        return message
+    return f"{message} {diag_overlay_symlink_rejected(label, str(target_path)).format_compact()}"
 
 
 def _raise_symlink_rejection(message: str, pfh: Optional[Any], cause: Optional[BaseException] = None) -> None:
@@ -815,7 +1368,7 @@ def discover_yaml_overlay_files(
         raw_path = _validate_raw_yaml_path(path, label=label)
     except ValueError as exc:
         if "symlink" in str(exc).lower():
-            _raise_symlink_rejection(str(exc), pfh, cause=exc)
+            _raise_symlink_rejection(_append_symlink_diag(str(exc), label, path), pfh, cause=exc)
         raise
     try:
         st = os.lstat(raw_path)
@@ -825,11 +1378,18 @@ def discover_yaml_overlay_files(
         raise FileNotFoundError(f"{label} does not exist: {raw_path}") from exc
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            _raise_symlink_rejection(f"Refusing symlink loop in {label}: {raw_path}", pfh, cause=exc)
+            _raise_symlink_rejection(
+                _append_symlink_diag(f"Refusing symlink loop in {label}: {raw_path}", label, raw_path),
+                pfh,
+                cause=exc,
+            )
         raise ValueError(f"Could not inspect {label}: {raw_path} ({exc})") from exc
 
     if stat.S_ISLNK(st.st_mode):
-        _raise_symlink_rejection(f"Refusing symlink {label}: {raw_path}", pfh)
+        _raise_symlink_rejection(
+            _append_symlink_diag(f"Refusing symlink {label}: {raw_path}", label, raw_path),
+            pfh,
+        )
 
     if stat.S_ISREG(st.st_mode):
         if os.name == "posix" and int(getattr(st, "st_nlink", 1)) > 1:
@@ -877,10 +1437,22 @@ def discover_yaml_overlay_files(
                 child_st = os.lstat(child)
             except OSError as exc:
                 if exc.errno == errno.ELOOP:
-                    raise ValueError(f"Refusing symlink loop in {label} directory: {child}") from exc
+                    raise ValueError(
+                        _append_symlink_diag(
+                            f"Refusing symlink loop in {label} directory: {child}",
+                            f"{label} directory",
+                            child,
+                        )
+                    ) from exc
                 raise ValueError(f"Could not inspect entry in {label} directory: {child} ({exc})") from exc
             if stat.S_ISLNK(child_st.st_mode):
-                raise ValueError(f"Refusing symlink in {label} directory: {child}")
+                raise ValueError(
+                    _append_symlink_diag(
+                        f"Refusing symlink in {label} directory: {child}",
+                        f"{label} directory",
+                        child,
+                    )
+                )
             if name.lower().endswith(_YAML_OVERLAY_EXTENSIONS):
                 if not stat.S_ISREG(child_st.st_mode):
                     raise ValueError(f"Refusing non-regular file in {label} directory: {child}")
@@ -909,7 +1481,11 @@ def discover_yaml_overlay_files(
                     )
                     if checked_child.name != child.name or checked_child.parent != checked_dir:
                         raise ValueError(
-                            f"Symlink redirection detected in {label} directory: {child}"
+                            _append_symlink_diag(
+                                f"Symlink redirection detected in {label} directory: {child}",
+                                f"{label} directory",
+                                child,
+                            )
                         )
                 yaml_files.append(child)
 
@@ -936,7 +1512,7 @@ def read_regular_yaml_bytes_safe(
         raw_path = _validate_raw_yaml_path(path, label=label)
     except ValueError as exc:
         if "symlink" in str(exc).lower():
-            _raise_symlink_rejection(str(exc), pfh, cause=exc)
+            _raise_symlink_rejection(_append_symlink_diag(str(exc), label, path), pfh, cause=exc)
         raise
     try:
         lst = os.lstat(raw_path)
@@ -946,11 +1522,18 @@ def read_regular_yaml_bytes_safe(
         raise FileNotFoundError(f"{label} does not exist: {raw_path}") from exc
     except OSError as exc:
         if exc.errno == errno.ELOOP:
-            _raise_symlink_rejection(f"Refusing symlink loop in {label}: {raw_path}", pfh, cause=exc)
+            _raise_symlink_rejection(
+                _append_symlink_diag(f"Refusing symlink loop in {label}: {raw_path}", label, raw_path),
+                pfh,
+                cause=exc,
+            )
         raise ValueError(f"Could not inspect {label}: {raw_path} ({exc})") from exc
 
     if stat.S_ISLNK(lst.st_mode):
-        _raise_symlink_rejection(f"Refusing symlink {label}: {raw_path}", pfh)
+        _raise_symlink_rejection(
+            _append_symlink_diag(f"Refusing symlink {label}: {raw_path}", label, raw_path),
+            pfh,
+        )
     if not stat.S_ISREG(lst.st_mode):
         raise ValueError(f"Refusing non-regular file for {label}: {raw_path}")
     if os.name == "posix" and stat.S_ISREG(lst.st_mode) and int(getattr(lst, "st_nlink", 1)) > 1:
@@ -997,7 +1580,11 @@ def read_regular_yaml_bytes_safe(
                 fd = os.open(str(raw_path), flags)
         except OSError as exc:
             if exc.errno == errno.ELOOP:
-                _raise_symlink_rejection(f"Refusing symlink {label}: {raw_path}", pfh, cause=exc)
+                _raise_symlink_rejection(
+                    _append_symlink_diag(f"Refusing symlink {label}: {raw_path}", label, raw_path),
+                    pfh,
+                    cause=exc,
+                )
             raise
     finally:
         if parent_fd >= 0:
@@ -1572,9 +2159,15 @@ class AssetContextMatcher:
                 if rule_key in seen_rules:
                     prev_file, prev_norm = seen_rules[rule_key]
                     if prev_norm != norm_rule:
+                        diag = diag_overlay_duplicate_id(
+                            "rule_id",
+                            rule_id,
+                            (prev_file, frag.name),
+                            directory=str(dir_path),
+                        )
                         raise ValueError(
                             f"Conflicting asset rule id '{rule_id}' between assets fragments "
-                            f"'{prev_file}' and '{frag.name}'."
+                            f"'{prev_file}' and '{frag.name}'. {diag.format_compact()}"
                         )
                     continue
                 seen_rules[rule_key] = (frag.name, norm_rule)
@@ -1588,9 +2181,15 @@ class AssetContextMatcher:
                 if dec_key in seen_decisions:
                     prev_file, prev_norm = seen_decisions[dec_key]
                     if prev_norm != norm_dec:
+                        diag = diag_overlay_duplicate_id(
+                            "decision_id",
+                            dec_id,
+                            (prev_file, frag.name),
+                            directory=str(dir_path),
+                        )
                         raise ValueError(
                             f"Conflicting inline decision id '{dec_id}' between assets fragments "
-                            f"'{prev_file}' and '{frag.name}'."
+                            f"'{prev_file}' and '{frag.name}'. {diag.format_compact()}"
                         )
                     continue
                 seen_decisions[dec_key] = (frag.name, norm_dec)
@@ -2063,9 +2662,15 @@ class DecisionsRegistry:
                 if dec_key in seen_decisions:
                     prev_file, prev_norm = seen_decisions[dec_key]
                     if prev_norm != norm_dec:
+                        diag = diag_overlay_duplicate_id(
+                            "decision_id",
+                            dec_id,
+                            (prev_file, frag.name),
+                            directory=str(dir_path),
+                        )
                         raise ValueError(
                             f"Conflicting decision id '{dec_id}' between decisions fragments "
-                            f"'{prev_file}' and '{frag.name}'."
+                            f"'{prev_file}' and '{frag.name}'. {diag.format_compact()}"
                         )
                     continue
                 seen_decisions[dec_key] = (frag.name, norm_dec)
@@ -2537,13 +3142,36 @@ def _prepare_decision_entry(
     *,
     generate_id_if_omitted: bool = True,
 ) -> Dict[str, Any]:
-    """Normalize and schema-validate a single decision entry in deterministic canonical key order."""
+    """Normalize, sanitize terminal/BiDi/control sequences, and schema-validate a single decision entry."""
     if not isinstance(entry, dict):
         raise ValueError("Decision entry must be a mapping/object.")
     clean = _to_json_compatible(dict(entry))
+
+    for single_line_key in ("id", "asset_pattern", "asset_id", "cve_or_rule_id", "owner"):
+        if single_line_key in clean and isinstance(clean[single_line_key], str):
+            san_val = sanitize_terminal_text(clean[single_line_key], multiline=False).strip()
+            if not san_val:
+                raise ValueError(
+                    f"Decision entry schema validation failed at {single_line_key}: "
+                    "field must not be empty after terminal/control character sanitization."
+                )
+            clean[single_line_key] = san_val
+
+    if "rationale" in clean and isinstance(clean["rationale"], str):
+        san_rationale = sanitize_terminal_text(clean["rationale"], multiline=True).strip()
+        if not san_rationale:
+            raise ValueError(
+                "Decision entry schema validation failed at rationale: "
+                "field must not be empty after terminal/control character sanitization."
+            )
+        clean["rationale"] = san_rationale
+
     if generate_id_if_omitted and ("id" not in clean or clean["id"] is None):
-        cve_val = str(clean.get("cve_or_rule_id") or "").strip()
-        asset_sel = str(clean.get("asset_pattern") or clean.get("asset_id") or "").strip()
+        cve_val = sanitize_terminal_text(clean.get("cve_or_rule_id") or "", multiline=False).strip()
+        asset_sel = sanitize_terminal_text(
+            clean.get("asset_pattern") or clean.get("asset_id") or "",
+            multiline=False,
+        ).strip()
         if cve_val:
             clean["id"] = make_deterministic_decision_id(cve_val, asset_sel)
     _validate_decision_entry(clean)
@@ -2564,7 +3192,15 @@ def _prepare_decision_entry(
             if fe_norm is not None:
                 normalized["forensic_evidence"] = fe_norm
             continue
-        normalized[key] = str(val).strip()
+        if key == "rationale":
+            normalized[key] = sanitize_terminal_text(val, multiline=True).strip()
+        else:
+            normalized[key] = sanitize_terminal_text(val, multiline=False).strip()
+        if not normalized[key]:
+            raise ValueError(
+                f"Decision entry schema validation failed at {key}: "
+                "field must not be empty after terminal/control character sanitization."
+            )
     _validate_decision_entry(normalized)
     return normalized
 
@@ -2603,6 +3239,8 @@ def write_decision_fragment(
     workspace_root: Optional[Union[Path, str]] = None,
     assets_path: Optional[Union[Path, str]] = None,
     config_dirs: Sequence[Optional[Union[Path, str]]] = (),
+    workspace_config: Any = None,
+    workspace_config_path: Optional[Union[str, Path]] = None,
 ) -> Tuple[Path, Dict[str, Any], str]:
     """
     Atomically write a single-decision GitOps YAML fragment to either `target_path` or
@@ -2615,6 +3253,21 @@ def write_decision_fragment(
     yaml_bytes = yaml_text.encode("utf-8")
     sha256_hex = hashlib.sha256(yaml_bytes).hexdigest()
 
+    ws_p_paths, ws_p_dirs, ws_root_cfg = collect_workspace_config_protected_targets(
+        workspace_config,
+        workspace_config_path,
+        include_monolithic_decisions=True,
+    )
+    eff_ws_root = workspace_root if workspace_root is not None else ws_root_cfg
+    eff_assets_path = assets_path if assets_path is not None else getattr(workspace_config, "assets", None)
+    frag_protected_paths: Tuple[Optional[Union[Path, str]], ...] = (
+        *protected_paths,
+        *ws_p_paths,
+    )
+    frag_protected_dirs: Tuple[Optional[Union[Path, str]], ...] = (
+        *protected_dirs,
+        *ws_p_dirs,
+    )
     dir_p: Optional[Path] = None
     safe_id: Optional[str] = None
     if fragment_dir is not None:
@@ -2623,39 +3276,47 @@ def write_decision_fragment(
             label="Decisions Config directory",
             allow_dir_target=True,
             require_dir_target=True,
-            protected_paths=protected_paths,
-            protected_dirs=protected_dirs,
+            protected_paths=frag_protected_paths,
+            protected_dirs=frag_protected_dirs,
             db_path=db_path,
-            workspace_root=workspace_root,
-            assets_path=assets_path,
+            workspace_root=eff_ws_root,
+            assets_path=eff_assets_path,
             config_dirs=config_dirs,
+            workspace_config=workspace_config,
+            workspace_config_path=workspace_config_path,
         )
         dir_p = assert_fragment_target_not_protected(
             fragment_dir,
             label="Decisions Config directory",
             allow_dir_target=True,
-            protected_paths=protected_paths,
-            protected_dirs=protected_dirs,
+            protected_paths=frag_protected_paths,
+            protected_dirs=frag_protected_dirs,
+            workspace_config=workspace_config,
+            workspace_config_path=workspace_config_path,
         )
         safe_id = validate_safe_fragment_id(normalized["id"])
         assert_decision_target_not_protected(
             dir_p / f"{safe_id}.yaml",
             label="Decisions Config",
             allow_dir_target=False,
-            protected_paths=protected_paths,
-            protected_dirs=protected_dirs,
+            protected_paths=frag_protected_paths,
+            protected_dirs=frag_protected_dirs,
             db_path=db_path,
-            workspace_root=workspace_root,
-            assets_path=assets_path,
+            workspace_root=eff_ws_root,
+            assets_path=eff_assets_path,
             config_dirs=config_dirs,
+            workspace_config=workspace_config,
+            workspace_config_path=workspace_config_path,
         )
         dest = assert_fragment_target_not_protected(
             dir_p / f"{safe_id}.yaml",
             label="Decisions Config",
             base_dir=dir_p,
             allow_dir_target=False,
-            protected_paths=protected_paths,
-            protected_dirs=protected_dirs,
+            protected_paths=frag_protected_paths,
+            protected_dirs=frag_protected_dirs,
+            workspace_config=workspace_config,
+            workspace_config_path=workspace_config_path,
         )
     else:
         assert target_path is not None
@@ -2663,19 +3324,23 @@ def write_decision_fragment(
             target_path,
             label="Decisions Config",
             allow_dir_target=False,
-            protected_paths=protected_paths,
-            protected_dirs=protected_dirs,
+            protected_paths=frag_protected_paths,
+            protected_dirs=frag_protected_dirs,
             db_path=db_path,
-            workspace_root=workspace_root,
-            assets_path=assets_path,
+            workspace_root=eff_ws_root,
+            assets_path=eff_assets_path,
             config_dirs=config_dirs,
+            workspace_config=workspace_config,
+            workspace_config_path=workspace_config_path,
         )
         dest = assert_fragment_target_not_protected(
             target_path,
             label="Decisions Config",
             allow_dir_target=False,
-            protected_paths=protected_paths,
-            protected_dirs=protected_dirs,
+            protected_paths=frag_protected_paths,
+            protected_dirs=frag_protected_dirs,
+            workspace_config=workspace_config,
+            workspace_config_path=workspace_config_path,
         )
 
     _check_no_symlinks_or_loops(dest, label="Decisions Config")
@@ -2726,7 +3391,13 @@ def write_decision_fragment(
             if os.path.lexists(str(checked_dest)):
                 st_dest = os.lstat(checked_dest)
                 if stat.S_ISLNK(st_dest.st_mode):
-                    raise ValueError(f"Refusing symlink Decisions Config: {checked_dest}")
+                    raise ValueError(
+                        _append_symlink_diag(
+                            f"Refusing symlink Decisions Config: {checked_dest}",
+                            "Decisions Config",
+                            checked_dest,
+                        )
+                    )
                 if not stat.S_ISREG(st_dest.st_mode):
                     raise ValueError(f"Refusing non-regular file target for Decisions Config: {checked_dest}")
                 if (
@@ -2847,9 +3518,17 @@ def _resolve_directory_decision_target(
             matching_fragments.append(frag)
 
     if len(matching_fragments) > 1:
-        names = ", ".join(p.name for p in matching_fragments)
+        frag_names = [p.name for p in matching_fragments]
+        names = ", ".join(frag_names)
+        diag = diag_overlay_duplicate_id(
+            "decision_id",
+            clean_id,
+            frag_names,
+            directory=str(resolved_dir),
+        )
         raise ValueError(
-            f"Conflicting duplicate decision id '{clean_id}' found in multiple fragments: {names}."
+            f"Conflicting duplicate decision id '{clean_id}' found in multiple fragments: {names}. "
+            f"{diag.format_compact()}"
         )
     if len(matching_fragments) == 1:
         return matching_fragments[0], True
@@ -3673,13 +4352,14 @@ def upsert_decision(
     workspace_root: Optional[Union[Path, str]] = None,
     assets_path: Optional[Union[Path, str]] = None,
     config_dirs: Sequence[Optional[Union[Path, str]]] = (),
+    workspace_config: Any = None,
+    workspace_config_path: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """
     Safely insert or update a decision entry in decisions.yaml using ruamel.yaml,
     validating against decisions.schema.json before writing atomically under a lock.
     """
-    clean_entry = _to_json_compatible(entry)
-    _validate_decision_entry(clean_entry)
+    clean_entry = _prepare_decision_entry(entry, generate_id_if_omitted=False)
 
     p = _validate_raw_yaml_path(path, label="Decisions Config")
     assert_decision_target_not_protected(
@@ -3692,6 +4372,8 @@ def upsert_decision(
         workspace_root=workspace_root,
         assets_path=assets_path,
         config_dirs=config_dirs,
+        workspace_config=workspace_config,
+        workspace_config_path=workspace_config_path,
     )
     rt_yaml = YAML(typ="rt")
     rt_yaml.preserve_quotes = True
@@ -3779,6 +4461,8 @@ def upsert_decision_in_directory(
     workspace_root: Optional[Union[Path, str]] = None,
     assets_path: Optional[Union[Path, str]] = None,
     config_dirs: Sequence[Optional[Union[Path, str]]] = (),
+    workspace_config: Any = None,
+    workspace_config_path: Optional[Union[str, Path]] = None,
 ) -> Tuple[Path, Dict[str, Any]]:
     """
     Upsert a single decision entry inside a `decisions.d/` GitOps overlay directory.
@@ -3804,6 +4488,8 @@ def upsert_decision_in_directory(
         workspace_root=workspace_root,
         assets_path=assets_path,
         config_dirs=config_dirs,
+        workspace_config=workspace_config,
+        workspace_config_path=workspace_config_path,
     )
     prepared = _prepare_decision_entry(entry, generate_id_if_omitted=True)
     entry_id = prepared["id"]
@@ -3845,7 +4531,13 @@ def upsert_decision_in_directory(
         else:
             st_dir = os.lstat(target_dir)
             if stat.S_ISLNK(st_dir.st_mode):
-                raise ValueError(f"Refusing symlink Decisions Config directory: {target_dir}")
+                raise ValueError(
+                    _append_symlink_diag(
+                        f"Refusing symlink Decisions Config directory: {target_dir}",
+                        "Decisions Config directory",
+                        target_dir,
+                    )
+                )
             if not stat.S_ISDIR(st_dir.st_mode):
                 raise ValueError(f"Expected directory for Decisions Config directory: {target_dir}")
 
@@ -3866,6 +4558,8 @@ def upsert_decision_in_directory(
                 workspace_root=workspace_root,
                 assets_path=assets_path,
                 config_dirs=config_dirs,
+                workspace_config=workspace_config,
+                workspace_config_path=workspace_config_path,
             )
             return frag_target, saved
 
@@ -3882,6 +4576,8 @@ def upsert_decision_in_directory(
             workspace_root=workspace_root,
             assets_path=assets_path,
             config_dirs=config_dirs,
+            workspace_config=workspace_config,
+            workspace_config_path=workspace_config_path,
         )
         return written_path, saved_entry
 
@@ -3896,8 +4592,10 @@ __all__ = [
     "MAX_YAML_OVERLAY_DIR_BYTES",
     "assert_decision_target_not_protected",
     "assert_fragment_target_not_protected",
+    "assert_workspace_output_target_not_protected",
     "atomic_write_yaml_bytes",
     "collect_cfg_yaml_protected_targets",
+    "collect_workspace_config_protected_targets",
     "compute_yaml_target_sha256",
     "discover_yaml_overlay_files",
     "load_cfg_yaml_assets_targets_from_dir",

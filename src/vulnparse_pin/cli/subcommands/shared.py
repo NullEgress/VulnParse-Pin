@@ -31,6 +31,7 @@ from vulnparse_pin.storage.repositories import (
     get_shadow_assets,
     insert_ledger_events,
 )
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 KEV_FEED = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 EPSS_FEED = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
@@ -399,9 +400,11 @@ def _print_v2_summary(
         int(by_status.get(k, 0) or 0)
         for k in ("deferred_invalidated", "accepted_invalidated", "mitigated_invalidated")
     )
+    safe_run_id = sanitize_terminal_text(run_id, multiline=False)
+    safe_profile = sanitize_terminal_text(profile, multiline=False)
 
     print("\n" + "=" * 64)
-    print(f"  VulnParse-Pin v{__version__} Summary  |  run={run_id}  |  profile={profile}")
+    print(f"  VulnParse-Pin v{__version__} Summary  |  run={safe_run_id}  |  profile={safe_profile}")
     print("=" * 64)
     print(
         f"  Assets: {counts['total_assets']} total "
@@ -437,44 +440,59 @@ def _print_v2_summary(
         f"P2={by_tier.get('P2', 0)}  P3={by_tier.get('P3', 0)}  P4={by_tier.get('P4', 0)}"
     )
     if by_sla:
-        sla_str = "  |  ".join(f"{k}: {v}" for k, v in sorted(by_sla.items()))
+        sla_str = "  |  ".join(
+            f"{sanitize_terminal_text(k, multiline=False)}: {sanitize_terminal_text(v, multiline=False)}"
+            for k, v in sorted(by_sla.items())
+        )
         print(f"  SLA Buckets: {sla_str}")
     if shadows:
         print(f"  [ALERT] Unmatched Shadow Assets ({len(shadows)}):")
         for s in shadows[:5]:
-            ident = s.get("ip_address") or s.get("hostname") or s.get("canonical_key")
+            ident = sanitize_terminal_text(
+                s.get("ip_address") or s.get("hostname") or s.get("canonical_key"),
+                multiline=False,
+            )
+            facing_s = sanitize_terminal_text(s.get("internet_facing"), multiline=False)
             print(
                 f"    - {ident} (findings={s.get('finding_count', 0)}, "
-                f"kev={s.get('kev_count', 0)}, internet_facing={s.get('internet_facing')})"
+                f"kev={s.get('kev_count', 0)}, internet_facing={facing_s})"
             )
     if inv_count > 0 or (diff_report is not None and getattr(diff_report, "invalidated_assumptions", None)):
         items = getattr(diff_report, "invalidated_assumptions", []) if diff_report is not None else []
         print(f"  [ALERT] Invalidated Deferrals/Assumptions: {max(inv_count, len(items))}")
         for item in items[:5]:
-            print(
-                f"    - {item.primary_cve or item.finding_id} ({item.decision_id or item.invalidation_kind}): "
-                f"{', '.join(item.violated_predicates)}"
+            safe_vuln = sanitize_terminal_text(item.primary_cve or item.finding_id, multiline=False)
+            safe_dec = sanitize_terminal_text(item.decision_id or item.invalidation_kind, multiline=False)
+            safe_preds = ", ".join(
+                sanitize_terminal_text(p, multiline=False) for p in item.violated_predicates
             )
+            print(f"    - {safe_vuln} ({safe_dec}): {safe_preds}")
     if diff_report is not None:
         sm = diff_report.summary
+        safe_base = sanitize_terminal_text(diff_report.base_run_id, multiline=False)
+        safe_target = sanitize_terminal_text(diff_report.target_run_id, multiline=False)
         print(
-            f"  Diff ({diff_report.base_run_id} -> {diff_report.target_run_id}): "
+            f"  Diff ({safe_base} -> {safe_target}): "
             f"+{sm.newly_introduced_high_risk} high-risk | "
             f"{sm.threat_intel_escalated} escalated | "
             f"{sm.verified_remediated} remediated | "
             f"{sm.invalidated_assumptions} invalidated"
         )
     if db_path is not None:
-        print(f"  Workspace DB: {db_path}")
+        safe_db_path = sanitize_terminal_text(db_path, multiline=False)
+        print(f"  Workspace DB: {safe_db_path}")
         try:
             is_default_db = Path(db_path).name == ".vpp.db" and Path(db_path).resolve().parent == Path.cwd().resolve()
         except OSError:
             is_default_db = False
-        print("  Open in TUI: vpp ui" if is_default_db else f"  Open in TUI: vpp ui --db {db_path}")
+        print("  Open in TUI: vpp ui" if is_default_db else f"  Open in TUI: vpp ui --db {safe_db_path}")
     if outputs:
         for k, v in outputs.items():
             if v is not None:
-                print(f"  Export ({k}): {v}")
+                print(
+                    f"  Export ({sanitize_terminal_text(k, multiline=False)}): "
+                    f"{sanitize_terminal_text(v, multiline=False)}"
+                )
     print("=" * 64 + "\n")
 
 

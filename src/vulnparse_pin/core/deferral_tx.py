@@ -21,8 +21,10 @@ from vulnparse_pin.core.assets_context import (
     DecisionsRegistry,
     _prepare_decision_entry,
     _resolve_directory_decision_target,
+    assert_decision_target_not_protected,
     atomic_write_yaml_bytes,
     compute_yaml_target_sha256,
+    discover_yaml_overlay_files,
     locked_yaml_target,
     merge_decisions_registries,
     read_regular_yaml_bytes_safe,
@@ -34,6 +36,7 @@ from vulnparse_pin.core.classes.dataclass import RunContext, Services
 from vulnparse_pin.core.classes.decision_reasons import DecisionReasonCodes
 from vulnparse_pin.core.classes.execution_manifest import LedgerService
 from vulnparse_pin.core.config_projector import RuntimeConfigBundle
+from vulnparse_pin.core.diagnostics import VppDiagnostic, diag_occ_conflict
 from vulnparse_pin.core.passes.Remediation.remediation_pass import RemediationPass
 from vulnparse_pin.core.passes.Triage.triage_pass import TriageDecisionPass
 from vulnparse_pin.core.handoff import (
@@ -47,6 +50,7 @@ from vulnparse_pin.storage.db import (
     open_dir_pinned_nofollow,
 )
 from vulnparse_pin.storage.repositories import _table_columns, _table_exists, list_runs
+from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 DEFERRAL_SNAPSHOT_TABLES: Tuple[str, ...] = (
     "triage_decisions",
@@ -75,6 +79,7 @@ _ALLOWED_RUN_COLUMNS = frozenset(
 )
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+ABSENT_OCC_SENTINEL = "absent"
 
 
 class DeferralOccConflictError(ValueError):
@@ -86,10 +91,26 @@ class DeferralOccConflictError(ValueError):
         *,
         expected_sha256: Optional[str] = None,
         current_sha256: Optional[str] = None,
+        target: Optional[str] = None,
+        surface: str = "cli",
+        diagnostic: Optional[VppDiagnostic] = None,
     ) -> None:
-        super().__init__(message)
+        resolved_diag = diagnostic or diag_occ_conflict(
+            target or "Decisions Config",
+            expected_sha256=expected_sha256,
+            current_sha256=current_sha256,
+            surface=surface,
+        )
+        clean_msg = sanitize_terminal_text(str(message), multiline=False).strip()
+        if "[VPP_OCC_CONFLICT]" not in clean_msg:
+            clean_msg = (
+                f"{clean_msg} [{resolved_diag.error_code}] "
+                f"(Why blocked: {resolved_diag.why_blocked} | Fix: {resolved_diag.recovery_cmd})"
+            )
+        super().__init__(clean_msg)
         self.expected_sha256 = expected_sha256
         self.current_sha256 = current_sha256
+        self.diagnostic: VppDiagnostic = resolved_diag
 
 
 def _normalize_occ_sha256_hex(raw: Any, *, field_name: str = "expected_decisions_sha256") -> str:
@@ -157,6 +178,14 @@ class DeferralTxRequest:
     remediation_pass_cls: Optional[Any] = None
     skip_passes_if_no_findings: bool = True
     expected_decisions_sha256: Optional[str] = None
+    diagnostic_surface: str = "cli"
+    diagnostic_target: Optional[str] = None
+    workspace_config: Optional[Any] = None
+    workspace_config_path: Optional[Path] = None
+    assets_path: Optional[Path] = None
+    workspace_root: Optional[Path] = None
+    protected_paths: Sequence[Any] = ()
+    protected_dirs: Sequence[Any] = ()
 
 
 @dataclass(frozen=True)
@@ -551,18 +580,30 @@ def execute_transactional_deferral(request: DeferralTxRequest) -> DeferralTxResu
       created files only after PFH + `os.lstat` regular non-symlink verification).
     - Never swallows rollback failures: raises `RuntimeError` chaining both original and rollback errors.
     """
+    expect_absent = False
     expected_hex: Optional[str] = None
     expected_prefixed: Optional[str] = None
     if request.expected_decisions_sha256 is not None:
-        expected_hex = _normalize_occ_sha256_hex(
-            request.expected_decisions_sha256,
-            field_name="expected_decisions_sha256",
-        )
-        expected_prefixed = f"sha256:{expected_hex}"
+        raw_occ = request.expected_decisions_sha256
+        if (
+            isinstance(raw_occ, str)
+            and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_occ)
+            and raw_occ.strip().lower() == ABSENT_OCC_SENTINEL
+        ):
+            expect_absent = True
+            expected_prefixed = ABSENT_OCC_SENTINEL
+        else:
+            expected_hex = _normalize_occ_sha256_hex(
+                raw_occ,
+                field_name="expected_decisions_sha256",
+            )
+            expected_prefixed = f"sha256:{expected_hex}"
 
     decisions_pfh = request.decisions_pfh
     ctx_pfh = request.ctx_pfh if request.ctx_pfh is not None else decisions_pfh
     label = request.label or "Decisions Config"
+    diag_surface = (request.diagnostic_surface or "cli").strip() or "cli"
+    diag_target = (request.diagnostic_target or "").strip() or str(request.decisions_path) or label
     triage_pass_cls = request.triage_pass_cls if request.triage_pass_cls is not None else TriageDecisionPass
     remediation_pass_cls = (
         request.remediation_pass_cls if request.remediation_pass_cls is not None else RemediationPass
@@ -574,7 +615,22 @@ def execute_transactional_deferral(request: DeferralTxRequest) -> DeferralTxResu
     )
     logger = request.logger if request.logger is not None else ctx_pfh.logger
 
-    raw_dec_path = Path(str(request.decisions_path)).expanduser()
+    if request.decisions_path is None:
+        raise ValueError(f"{label} path must not be None.")
+    raw_dec_str = str(request.decisions_path)
+    if "\x00" in raw_dec_str or not raw_dec_str.strip():
+        raise ValueError(f"{label} path must be a non-empty string without NUL bytes.")
+    raw_dec_path = Path(raw_dec_str).expanduser()
+
+    # Enforce symlink and PFH confinement checks BEFORE any pre-lock OCC existence probe
+    # so dangling symlink ancestors or out-of-root paths never leak an OCC existence oracle.
+    if decisions_pfh is not None and hasattr(decisions_pfh, "_assert_not_forbidden_symlink"):
+        decisions_pfh._assert_not_forbidden_symlink(raw_dec_path, label, op="write")
+        decisions_pfh._assert_not_forbidden_symlink(
+            raw_dec_path.parent, f"{label} parent directory", op="write"
+        )
+    _check_no_symlinks_or_loops(raw_dec_path, label=label)
+
     resolved_is_dir = False
     if os.path.lexists(str(raw_dec_path)):
         st_init = os.lstat(raw_dec_path)
@@ -583,12 +639,49 @@ def execute_transactional_deferral(request: DeferralTxRequest) -> DeferralTxResu
     elif raw_dec_path.name.endswith(".d"):
         resolved_is_dir = True
 
+    if (
+        decisions_pfh is not None
+        and getattr(decisions_pfh, "enforce_roots_on_write", False)
+        and hasattr(decisions_pfh, "_assert_within_roots")
+    ):
+        norm_probe = decisions_pfh.normalize(raw_dec_path)
+        decisions_pfh._assert_within_roots(norm_probe, label)
+        if not resolved_is_dir and hasattr(decisions_pfh, "_assert_parent_within_roots"):
+            decisions_pfh._assert_parent_within_roots(norm_probe, label)
+
+    tx_config_dirs: Tuple[Path, ...] = (
+        (request.paths.config_dir,)
+        if request.paths is not None and getattr(request.paths, "config_dir", None) is not None
+        else ()
+    )
+    assert_decision_target_not_protected(
+        raw_dec_path,
+        label=label,
+        allow_dir_target=True,
+        protected_paths=request.protected_paths,
+        protected_dirs=request.protected_dirs,
+        workspace_root=request.workspace_root,
+        assets_path=request.assets_path,
+        config_dirs=tx_config_dirs,
+        workspace_config=request.workspace_config,
+        workspace_config_path=request.workspace_config_path,
+    )
+
     if expected_hex is not None and not os.path.lexists(str(raw_dec_path)):
+        occ_diag = diag_occ_conflict(
+            diag_target,
+            expected_sha256=expected_prefixed,
+            current_sha256=None,
+            surface=diag_surface,
+        )
         raise DeferralOccConflictError(
             f"Optimistic concurrency conflict on {label}: expected {expected_prefixed}, "
             "current on-disk digest is absent.",
             expected_sha256=expected_prefixed,
             current_sha256=None,
+            target=diag_target,
+            surface=diag_surface,
+            diagnostic=occ_diag,
         )
 
     custom_lock_lacks_inlock_unlink = (
@@ -625,17 +718,58 @@ def execute_transactional_deferral(request: DeferralTxRequest) -> DeferralTxResu
             elif not stat.S_ISREG(st_target.st_mode):
                 raise FilePathError(f"Refusing non-regular file for {label}: {locked_decisions}")
 
-        if expected_hex is not None:
-            current_prefixed: Optional[str] = None
+        if expect_absent:
+            target_already_exists = False
+            if target_is_dir:
+                _, existing_fragments = discover_yaml_overlay_files(
+                    locked_decisions,
+                    label=label,
+                    pfh=decisions_pfh,
+                )
+                target_already_exists = len(existing_fragments) > 0
+            elif os.path.lexists(str(locked_decisions)):
+                target_already_exists = True
+            if target_already_exists:
+                current_prefixed = compute_file_sha256_pfh(
+                    decisions_pfh,
+                    locked_decisions,
+                    label=label,
+                )
+                occ_diag = diag_occ_conflict(
+                    diag_target,
+                    expected_sha256=ABSENT_OCC_SENTINEL,
+                    current_sha256=current_prefixed,
+                    surface=diag_surface,
+                )
+                raise DeferralOccConflictError(
+                    f"Optimistic concurrency conflict on {label}: expected {ABSENT_OCC_SENTINEL}, "
+                    f"current on-disk digest is {current_prefixed}.",
+                    expected_sha256=ABSENT_OCC_SENTINEL,
+                    current_sha256=current_prefixed,
+                    target=diag_target,
+                    surface=diag_surface,
+                    diagnostic=occ_diag,
+                )
+        elif expected_hex is not None:
+            current_prefixed = None
             if target_is_dir or os.path.lexists(str(locked_decisions)):
                 current_prefixed = compute_file_sha256_pfh(decisions_pfh, locked_decisions, label=label)
             current_hex = current_prefixed[7:].lower() if current_prefixed else None
             if current_hex is None or not hmac.compare_digest(expected_hex, current_hex):
+                occ_diag = diag_occ_conflict(
+                    diag_target,
+                    expected_sha256=expected_prefixed,
+                    current_sha256=current_prefixed,
+                    surface=diag_surface,
+                )
                 raise DeferralOccConflictError(
                     f"Optimistic concurrency conflict on {label}: expected {expected_prefixed}, "
                     f"current on-disk digest is {current_prefixed or 'absent'}.",
                     expected_sha256=expected_prefixed,
                     current_sha256=current_prefixed,
+                    target=diag_target,
+                    surface=diag_surface,
+                    diagnostic=occ_diag,
                 )
 
         if target_is_dir:
@@ -659,6 +793,15 @@ def execute_transactional_deferral(request: DeferralTxRequest) -> DeferralTxResu
             )
 
         def _perform_upsert() -> Tuple[Dict[str, Any], Optional[Path]]:
+            prot_kwargs: Dict[str, Any] = {
+                "protected_paths": request.protected_paths,
+                "protected_dirs": request.protected_dirs,
+                "workspace_root": request.workspace_root,
+                "assets_path": request.assets_path,
+                "config_dirs": tx_config_dirs,
+                "workspace_config": request.workspace_config,
+                "workspace_config_path": request.workspace_config_path,
+            }
             if target_is_dir:
                 if request.upsert_fn is None or request.upsert_fn is upsert_decision:
                     frag_path, saved_entry = upsert_decision_in_directory(
@@ -666,19 +809,36 @@ def execute_transactional_deferral(request: DeferralTxRequest) -> DeferralTxResu
                         request.entry,
                         pfh=decisions_pfh,
                         hold_lock=False,
+                        **prot_kwargs,
                     )
                     return saved_entry, frag_path
+                filtered_kw = {
+                    k: v for k, v in prot_kwargs.items() if _lock_fn_accepts_kwarg(request.upsert_fn, k)
+                }
                 custom_res = request.upsert_fn(
                     rollback_target,
                     request.entry,
                     pfh=decisions_pfh,
                     hold_lock=False,
+                    **filtered_kw,
                 )
                 if isinstance(custom_res, tuple) and len(custom_res) == 2 and isinstance(custom_res[1], dict):
                     return custom_res[1], Path(custom_res[0])
                 return custom_res, rollback_target
             active_upsert = request.upsert_fn if request.upsert_fn is not None else upsert_decision
-            return active_upsert(locked_decisions, request.entry, pfh=decisions_pfh, hold_lock=False), None
+            filtered_kw = {
+                k: v for k, v in prot_kwargs.items() if _lock_fn_accepts_kwarg(active_upsert, k)
+            }
+            return (
+                active_upsert(
+                    locked_decisions,
+                    request.entry,
+                    pfh=decisions_pfh,
+                    hold_lock=False,
+                    **filtered_kw,
+                ),
+                None,
+            )
 
         inline_decisions = _resolve_inline_decisions(request)
 
@@ -924,6 +1084,7 @@ def execute_transactional_deferral(request: DeferralTxRequest) -> DeferralTxResu
 
 
 __all__ = [
+    "ABSENT_OCC_SENTINEL",
     "DEFERRAL_SNAPSHOT_TABLES",
     "DbRunSnapshot",
     "DeferralOccConflictError",

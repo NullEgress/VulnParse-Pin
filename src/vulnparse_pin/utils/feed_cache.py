@@ -19,41 +19,13 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 from vulnparse_pin import UA
-from vulnparse_pin.io.pfhandler import _is_trusted_darwin_root_symlink
-
-
-def _check_no_symlinks_or_loops(target: Path, *, label: str) -> None:
-    """Reject symlinks and symlink loops on any segment of `target`."""
-    raw = str(target)
-    if "\x00" in raw:
-        raise ValueError(f"Refusing path containing NUL byte for {label}.")
-    candidate = Path(raw).expanduser()
-    if not candidate.is_absolute():
-        candidate = Path(os.getcwd()) / candidate
-    anchor = Path(candidate.anchor) if candidate.anchor else Path("/")
-    parts = candidate.parts[1:] if candidate.anchor else candidate.parts
-    cur = anchor
-    for part in parts:
-        if part in ("", "."):
-            continue
-        if part == "..":
-            cur = cur.parent
-            continue
-        cur = cur / part
-        try:
-            st = os.lstat(cur)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise ValueError(f"Refusing symlink loop in {label}: {cur}") from exc
-            raise ValueError(f"Unable to inspect {label} for symlinks: {cur}") from exc
-        if stat.S_ISLNK(st.st_mode):
-            darwin_target = _is_trusted_darwin_root_symlink(cur, st)
-            if darwin_target is not None:
-                cur = darwin_target
-                continue
-            raise ValueError(f"Refusing symlink in {label}: {cur}")
+from vulnparse_pin.core.diagnostics import diag_offline_intel_cache
+from vulnparse_pin.storage.db import (
+    _check_no_symlinks_or_loops,
+    _lstat_supports_dir_fd,
+    mkdir_parents_pinned,
+    open_dir_pinned_nofollow,
+)
 
 if TYPE_CHECKING:
     from vulnparse_pin.core.classes.dataclass import RunContext
@@ -67,6 +39,12 @@ MAX_NVD_META_BYTES = 1024 * 1024
 
 class FeedChecksumError(RuntimeError):
     """Raised when feed checksum or integrity validation fails closed."""
+
+
+class OfflineCacheStaleError(RuntimeError):
+    """Raised when an offline threat-intel cache fails freshness/TTL validation."""
+
+    offline_cache_stale: bool = True
 
 
 class _BoundedReadStream:
@@ -338,8 +316,145 @@ class FeedCacheManager:
     @classmethod
     def from_ctx(cls, ctx: "RunContext", specs: Dict[str, "FeedSpec"], policy: "FeedCachePolicy") -> "FeedCacheManager":
         cache_dir = ctx.paths.cache_dir
-        cache_dir.mkdir(parents = True, exist_ok = True)
+        dir_mode = (
+            int(getattr(ctx.pfh, "dir_mode", 0o700))
+            if getattr(ctx, "pfh", None) is not None and getattr(ctx.pfh, "dir_mode", None) is not None
+            else 0o700
+        )
+        mkdir_parents_pinned(
+            cache_dir,
+            mode=dir_mode,
+            label="Feed Cache Directory",
+            error_cls=ValueError,
+        )
         return cls(cache_dir = cache_dir, pfh = ctx.pfh, logger = ctx.logger, specs = specs, policy = policy, nvd_feeds_dir = ctx.paths.nvd_feeds_dir)
+
+    def _ensure_cache_root_pinned(self) -> None:
+        dir_mode = (
+            int(getattr(self.pfh, "dir_mode", 0o700))
+            if self.pfh is not None and getattr(self.pfh, "dir_mode", None) is not None
+            else 0o700
+        )
+        mkdir_parents_pinned(
+            self.cache_dir,
+            mode=dir_mode,
+            label="Feed Cache Directory",
+            error_cls=ValueError,
+        )
+
+    def sidecar_paths(self, key: str) -> Tuple[Path, ...]:
+        """Return all canonical and legacy sidecar paths (.sha256, .meta.json, .meta, .integrity.json) for `key`."""
+        data_path, sha_path, meta_path = self.resolve(key)
+        candidates = [
+            sha_path if sha_path is not None else Path(f"{data_path}.sha256"),
+            meta_path if meta_path is not None else Path(f"{data_path}.meta.json"),
+            Path(f"{data_path}.meta"),
+            self._feed_integrity_path(data_path),
+        ]
+        seen: set[str] = set()
+        ordered: list[Path] = []
+        for cand in candidates:
+            raw = str(cand)
+            if raw not in seen:
+                seen.add(raw)
+                ordered.append(cand)
+        return tuple(ordered)
+
+    def verify_orphan_sidecars_ro(self, key: str) -> None:
+        """
+        Fail closed read-only when `data_path` is absent if parent directories contain symlinks
+        or any orphan sidecar (.sha256, .meta, .meta.json, .integrity.json) exists.
+        """
+        data_path, _, _ = self.resolve(key)
+        _check_no_symlinks_or_loops(data_path, label=f"{key} Feed Cache")
+        _check_no_symlinks_or_loops(data_path.parent, label=f"{key} Feed Cache Directory")
+        sidecars = self.sidecar_paths(key)
+
+        def _validate_orphan_stat(sc: Path, st_sc: os.stat_result) -> None:
+            if stat.S_ISLNK(st_sc.st_mode):
+                raise PermissionError(f"Refusing symlink orphan feed sidecar: {sc.name}")
+            if not stat.S_ISREG(st_sc.st_mode):
+                raise PermissionError(f"Refusing non-regular orphan feed sidecar: {sc.name}")
+            if os.name != "nt":
+                if bool(st_sc.st_mode & stat.S_IWOTH):
+                    raise PermissionError(f"Orphan feed sidecar is world-writable: {sc.name}")
+                if (st_sc.st_mode & 0o444) == 0:
+                    raise PermissionError(f"Orphan feed sidecar is not readable: {sc.name}")
+            raise FeedChecksumError(
+                f"Unexpected orphan feed sidecar '{sc.name}' without primary feed file '{data_path.name}'."
+            )
+
+        if os.name == "posix" and _lstat_supports_dir_fd(os.lstat):
+            try:
+                parent_fd = open_dir_pinned_nofollow(
+                    data_path.parent,
+                    label=f"{key} Feed Cache Directory",
+                    error_cls=ValueError,
+                )
+            except FileNotFoundError:
+                return
+            except OSError as exc:
+                if exc.errno == errno.ENOTDIR:
+                    raise ValueError(
+                        f"Refusing non-directory segment in {key} Feed Cache Directory: {data_path.parent}"
+                    ) from exc
+                raise PermissionError(
+                    f"Unable to inspect {key} Feed Cache Directory {data_path.parent}: {exc}"
+                ) from exc
+            try:
+                for sc in sidecars:
+                    if sc.parent == data_path.parent and sc.name and sc.name not in (".", ".."):
+                        try:
+                            st_sc = os.lstat(sc.name, dir_fd=parent_fd)
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                        except OSError as exc:
+                            if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+                                raise PermissionError(
+                                    f"Refusing symlink orphan feed sidecar: {sc.name}"
+                                ) from exc
+                            raise PermissionError(
+                                f"Unable to inspect orphan feed sidecar {sc.name}: {exc}"
+                            ) from exc
+                        _validate_orphan_stat(sc, st_sc)
+                        continue
+                    try:
+                        st_sc = os.lstat(sc)
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue
+                    except OSError as exc:
+                        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+                            raise PermissionError(
+                                f"Refusing symlink orphan feed sidecar: {sc.name}"
+                            ) from exc
+                        raise PermissionError(
+                            f"Unable to inspect orphan feed sidecar {sc.name}: {exc}"
+                        ) from exc
+                    try:
+                        _check_no_symlinks_or_loops(sc, label=f"{key} Orphan Feed Sidecar")
+                    except ValueError as exc:
+                        raise PermissionError(
+                            f"Refusing symlink orphan feed sidecar {sc.name}: {exc}"
+                        ) from exc
+                    _validate_orphan_stat(sc, st_sc)
+            finally:
+                os.close(parent_fd)
+            return
+
+        for sc in sidecars:
+            try:
+                st_sc = os.lstat(sc)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+                    raise PermissionError(f"Refusing symlink orphan feed sidecar: {sc.name}") from exc
+                raise PermissionError(f"Unable to inspect orphan feed sidecar {sc.name}: {exc}") from exc
+            try:
+                _check_no_symlinks_or_loops(sc, label=f"{key} Orphan Feed Sidecar")
+            except ValueError as exc:
+                raise PermissionError(f"Refusing symlink orphan feed sidecar {sc.name}: {exc}") from exc
+            _validate_orphan_stat(sc, st_sc)
 
 
     # ---------------- Resolving Paths ----------------
@@ -738,6 +853,18 @@ class FeedCacheManager:
 
     def verify_feed_checksum_ro(self, key: str) -> bool:
         """Verify feed checksum and integrity sidecar read-only without quarantining files."""
+        data_path, _, _ = self.resolve(key)
+        try:
+            _check_no_symlinks_or_loops(data_path, label=f"{key} Cache")
+        except ValueError as exc:
+            raise PermissionError(f"Refusing symlink {key} Cache: {exc}") from exc
+        for sc in self.sidecar_paths(key):
+            if os.path.lexists(str(sc)):
+                try:
+                    _check_no_symlinks_or_loops(sc, label=f"{key} Feed Sidecar")
+                except ValueError as exc:
+                    raise PermissionError(f"Refusing symlink {key} Feed Sidecar ({sc.name}): {exc}") from exc
+                self._assert_not_world_writable(sc, label=f"{key} Feed Sidecar ({sc.name})")
         return self._verify_checksum_common(key, allow_regen=False, quarantine=False)
 
     def ensure_feed_checksum(self, key: str, *, allow_regen: bool) -> bool:
@@ -933,7 +1060,7 @@ class FeedCacheManager:
         data_path, sha_path, meta_path = self.resolve(key)
 
         # Ensure parent exists
-        self.cache_dir.mkdir(parents = True, exist_ok = True)
+        self._ensure_cache_root_pinned()
 
         # Temp file
         tmp_path = data_path.with_suffix(data_path.suffix + ".tmp")
@@ -1037,6 +1164,7 @@ class FeedCacheManager:
         :returns: final data_path
         """
         spec = self._spec(key)
+        self._ensure_cache_root_pinned()
         data_path, sha_path, meta_path = self.resolve(key)
 
         tmp_path = data_path.with_suffix(data_path.suffix + ".tmp")
@@ -1235,7 +1363,10 @@ class FeedCacheManager:
             if os.path.lexists(str(data_path)):
                 self._verify_cached_nvd_feed(key, data_path, sha_path, meta_path)
                 return self.pfh.ensure_readable_file(data_path, label = f"NVD Feed Cache ({key})")
-            raise FileNotFoundError(f"Offline mode: missing cached NVD feed for {key}")
+            diag = diag_offline_intel_cache("NVD", str(data_path), stale=False)
+            raise FileNotFoundError(
+                f"Offline mode: missing cached NVD feed for {key}. {diag.format_compact()}"
+            )
 
         # Soft TTL: if fresh, skip remote meta
         if not refresh_cache and os.path.lexists(str(data_path)):
@@ -1513,7 +1644,7 @@ class FeedCacheManager:
         """
 
         # Ensure parent exists
-        self.cache_dir.mkdir(parents = True, exist_ok = True)
+        self._ensure_cache_root_pinned()
 
         # Temp file
         tmp_path = data_path.with_suffix(data_path.suffix + ".tmp")

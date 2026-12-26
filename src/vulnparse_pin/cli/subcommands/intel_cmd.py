@@ -5,33 +5,33 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from vulnparse_pin.app.bootstrap import initialize_runtime
 from vulnparse_pin.app.io_resolution import (
-    has_url_scheme as _has_url_scheme,
-    is_http_url as _is_http_url,
-    validate_feed_override_url_policy,
+    has_url_scheme as _has_url_scheme, is_http_url as _is_http_url, validate_feed_override_url_policy,
 )
 from vulnparse_pin.cli.errors import VppError
 from vulnparse_pin.cli.subcommands import _cmd_attr
 from vulnparse_pin.cli.subcommands.intel_health import (
-    _INTEL_ENV_NAME_RE,
-    _INTEL_FEED_SQLITE_MAP,
-    _check_feed_health,
-    _inspect_sqlite_health,
-    _inspect_vulncheck_euvd_cache_status,
-    _parse_nvd_years,
-    _verify_sqlite_caches_fail_closed,
+    _INTEL_ENV_NAME_RE, _INTEL_FEED_SQLITE_MAP, _attach_intel_freshness_fields, _check_feed_health,
+    _inspect_sqlite_health, _inspect_vulncheck_euvd_cache_status, _parse_nvd_years,
+    _recommended_intel_action, _verify_sqlite_caches_fail_closed,
+)
+from vulnparse_pin.cli.subcommands.intel_status_display import (
+    _count_nvd_feed_files_pinned_ro, _derive_freshness_label, _nvd_health_priority,
+    _render_intel_status_table, _resolve_intel_app_paths, _sanitize_intel_terminal_text,
 )
 from vulnparse_pin.cli.subcommands.shared import EPSS_FEED, KEV_FEED
 from vulnparse_pin.cli.subcommands.source_validation import (
-    _load_local_nvd_into_cache,
-    _prevalidate_local_intel_source_path,
-    _resolve_feed_override_source,
+    _load_local_nvd_into_cache, _prevalidate_local_intel_source_path, _resolve_feed_override_source,
 )
 from vulnparse_pin.core.apppaths import AppPaths
 from vulnparse_pin.io.pfhandler import FilePathError, FilePermissionError
+
+_ALLOWED_INTEL_FEEDS = frozenset(
+    {"all", "nvd", "epss", "kev", "exploit_db", "ghsa", "osv", "vulncheck", "euvd"}
+)
 
 
 def run_intel_command(args: Any) -> int:
@@ -56,6 +56,11 @@ def run_intel_command(args: Any) -> int:
         except Exception:
             pass
     feed_sel = str(getattr(args, "feed", "all") or "all").lower()
+    if feed_sel not in _ALLOWED_INTEL_FEEDS:
+        raise VppError(
+            f"Unsupported --feed value '{feed_sel}'. Expected one of: {', '.join(sorted(_ALLOWED_INTEL_FEEDS))}.",
+            exit_code=2,
+        )
     offline_mode = bool(getattr(args, "offline", False))
 
     vc_raw = getattr(args, "vulncheck_kev", None)
@@ -81,16 +86,54 @@ def run_intel_command(args: Any) -> int:
     else:
         vc_auth_env = "VULNCHECK_API_TOKEN"
 
-    if action == "sync" and not bool(getattr(args, "debug_path_policy", False)):
-        if vc_arg and vc_online:
-            raise VppError("--vulncheck-kev cannot be combined with --vulncheck-online.", exit_code=2)
-        if euvd_arg and euvd_online:
-            raise VppError("--euvd cannot be combined with --euvd-online.", exit_code=2)
-        if offline_mode and (vc_online or euvd_online):
-            raise VppError(
-                "Refusing online VulnCheck KEV++ / ENISA EUVD refresh in --offline mode.",
-                exit_code=2,
+    if not bool(getattr(args, "debug_path_policy", False)):
+        if action == "status":
+            if vc_raw is not None or euvd_raw is not None:
+                raise VppError(
+                    "--vulncheck-kev and --euvd are only supported with 'vpp intel sync' / 'vpp intel refresh'.",
+                    exit_code=2,
+                )
+            if vc_online or euvd_online:
+                raise VppError(
+                    "--vulncheck-online and --euvd-online are only supported with 'vpp intel sync' / 'vpp intel refresh'.",
+                    exit_code=2,
+                )
+            if getattr(args, "years", None) is not None:
+                raise VppError(
+                    "--years is only supported with 'vpp intel sync' (e.g. vpp intel sync --feed nvd --years 2021-2026).",
+                    exit_code=2,
+                )
+        elif action == "sync":
+            if vc_arg and vc_online:
+                raise VppError("--vulncheck-kev cannot be combined with --vulncheck-online.", exit_code=2)
+            if euvd_arg and euvd_online:
+                raise VppError("--euvd cannot be combined with --euvd-online.", exit_code=2)
+            if offline_mode and (vc_online or euvd_online):
+                raise VppError(
+                    "Refusing online VulnCheck KEV++ / ENISA EUVD refresh in --offline mode.",
+                    exit_code=2,
+                )
+            # Closed feed-to-flag allowlist (ERGO-P1-012)
+            scope_rules: Tuple[Tuple[str, bool, Tuple[str, ...]], ...] = (
+                ("--vulncheck-kev", vc_raw is not None, ("all", "vulncheck")),
+                ("--vulncheck-online", vc_online, ("all", "vulncheck")),
+                ("--euvd", euvd_raw is not None, ("all", "euvd")),
+                ("--euvd-online", euvd_online, ("all", "euvd")),
+                ("--nvd", getattr(args, "nvd_source", None) is not None, ("all", "nvd")),
+                ("--years", getattr(args, "years", None) is not None, ("all", "nvd")),
+                ("--ghsa", getattr(args, "ghsa", None) is not None, ("all", "ghsa")),
+                ("--osv", getattr(args, "osv", None) is not None, ("all", "osv")),
+                ("--kev-feed", getattr(args, "kev_feed", None) is not None, ("all", "kev")),
+                ("--epss-feed", getattr(args, "epss_feed", None) is not None, ("all", "epss")),
+                ("--exploit-db", getattr(args, "exploit_db", None) is not None, ("all", "exploit_db")),
             )
+            for flag_name, is_present, allowed_feeds in scope_rules:
+                if is_present and feed_sel not in allowed_feeds:
+                    expected_str = " or ".join(f"--feed {f}" for f in allowed_feeds)
+                    raise VppError(
+                        f"{flag_name} cannot be used with --feed {feed_sel}; expected {expected_str}.",
+                        exit_code=2,
+                    )
 
     has_ext_intel_flags = bool(vc_arg or euvd_arg or vc_online or euvd_online)
     has_legacy_source_flags = bool(
@@ -115,7 +158,7 @@ def run_intel_command(args: Any) -> int:
             args.no_nvd = True
             args._suppress_nvd_warning = True
         if not bool(getattr(args, "debug_path_policy", False)):
-            pre_paths = app_paths_cls.resolve(portable=getattr(args, "portable", None))
+            pre_paths = _resolve_intel_app_paths(app_paths_cls, args)
             if ext_only_mode:
                 skip_dbs: Set[str] = set(_INTEL_FEED_SQLITE_MAP.values()) | {"vulncheck_euvd_cache.sqlite3"}
             elif feed_sel == "all":
@@ -133,7 +176,8 @@ def run_intel_command(args: Any) -> int:
                 skip_dbs=skip_dbs,
                 allow_stale_sig=allow_stale_sig,
             )
-    runtime = init_rt_fn(args, quiet_banner=True)
+    resolved_paths = _resolve_intel_app_paths(app_paths_cls, args)
+    runtime = init_rt_fn(args, quiet_banner=True, paths_override=resolved_paths)
     if runtime.debug_path_policy_only:
         return 0
     ctx = runtime.ctx
@@ -143,14 +187,33 @@ def run_intel_command(args: Any) -> int:
 
     if action == "status":
         report: Dict[str, Any] = {}
+        nvd_action_path_override: Optional[Path] = None
         if feed_sel in ("all", "nvd"):
-            nvd_files = sorted(paths.nvd_feeds_dir.glob("*.json.gz")) if paths.nvd_feeds_dir.exists() else []
+            (
+                nvd_file_count,
+                nvd_feeds_health,
+                nvd_feeds_err,
+                nvd_feeds_bad_path,
+            ) = _count_nvd_feed_files_pinned_ro(paths)
             nvd_sq = inspect_sq_fn(
                 paths.cache_dir / "nvd_cache.sqlite3",
                 "nvd_records",
                 pfh=pfh,
             )
-            nvd_sq["feed_files"] = len(nvd_files)
+            nvd_sq["feed_files"] = nvd_file_count
+            if nvd_feeds_health is not None:
+                cur_sq_health = str(nvd_sq.get("health") or "missing").strip().lower()
+                if (
+                    cur_sq_health in ("valid", "missing", "no-signature")
+                    or _nvd_health_priority(nvd_feeds_health) > _nvd_health_priority(cur_sq_health)
+                ):
+                    nvd_sq["health"] = nvd_feeds_health
+                    nvd_sq["present"] = True
+                    nvd_action_path_override = nvd_feeds_bad_path
+                    if nvd_feeds_err:
+                        nvd_sq["error"] = nvd_feeds_err
+                elif nvd_feeds_err and not nvd_sq.get("error"):
+                    nvd_sq["error"] = nvd_feeds_err
             report["nvd"] = nvd_sq
 
         if feed_sel in ("all", "epss"):
@@ -183,27 +246,44 @@ def run_intel_command(args: Any) -> int:
         if feed_sel in ("all", "vulncheck", "euvd"):
             report["vulncheck_euvd"] = inspect_vc_fn(paths.cache_dir, pfh=pfh)
 
+        # Ensure additive age_hours, age_display, stale, and recommended_action reflect
+        # composite feed+SQLite status, NVD feed-dir checks, mocked inspectors, and --offline mode.
+        for feed_k, feed_entry in report.items():
+            if not isinstance(feed_entry, dict):
+                continue
+            action_feed_key = (
+                feed_sel
+                if (feed_k == "vulncheck_euvd" and feed_sel in ("vulncheck", "euvd"))
+                else feed_k
+            )
+            path_override = nvd_action_path_override if feed_k == "nvd" else None
+            sq_sub = feed_entry.get("sqlite")
+            if isinstance(sq_sub, dict):
+                if "age_hours" not in sq_sub or "age_display" not in sq_sub:
+                    _attach_intel_freshness_fields(action_feed_key, sq_sub, offline=offline_mode)
+                else:
+                    sq_sub["recommended_action"] = _recommended_intel_action(
+                        action_feed_key, sq_sub, offline=offline_mode
+                    )
+            if "age_hours" not in feed_entry or "age_display" not in feed_entry:
+                _attach_intel_freshness_fields(
+                    action_feed_key,
+                    feed_entry,
+                    offline=offline_mode,
+                    target_path_override=path_override,
+                )
+            else:
+                feed_entry["recommended_action"] = _recommended_intel_action(
+                    action_feed_key,
+                    feed_entry,
+                    offline=offline_mode,
+                    target_path_override=path_override,
+                )
+
         if getattr(args, "json_output", False):
             print(json.dumps(report, indent=2, allow_nan=False))
         else:
-            print(f"Threat-Intel Cache Status ({paths.cache_dir}):")
-            for k, v in report.items():
-                present = "present" if v.get("present") else "missing"
-                health = v.get("health", "unknown")
-                fresh = v.get("fresh")
-                fresh_str = f" | fresh={fresh}" if fresh is not None else ""
-                rows_str = f" | rows={v['rows']}" if "rows" in v else ""
-                if k == "vulncheck_euvd" and v.get("present"):
-                    extra_str = (
-                        f" (vulncheck_kev={int(v.get('vulncheck_kev_count') or 0)}, "
-                        f"euvd={int(v.get('euvd_count') or 0)}, "
-                        f"euvd_exploited={int(v.get('euvd_exploited_count') or 0)})"
-                    )
-                else:
-                    extra_str = ""
-                sq = v.get("sqlite")
-                sq_str = f" | sqlite={sq.get('health')}(rows={sq.get('rows', 0)})" if isinstance(sq, dict) else ""
-                print(f"  - {k:<14} : {present} | integrity={health}{fresh_str}{rows_str}{extra_str}{sq_str}")
+            _render_intel_status_table(report, cache_dir=paths.cache_dir, offline=offline_mode)
         return 0
 
     # action == "sync"
@@ -411,7 +491,9 @@ def run_intel_command(args: Any) -> int:
                 )
             synced.append("osv")
 
-    if vc_arg or euvd_arg or vc_online or euvd_online:
+    run_vc_ext = feed_sel in ("all", "vulncheck") and bool(vc_arg or vc_online)
+    run_euvd_ext = feed_sel in ("all", "euvd") and bool(euvd_arg or euvd_online)
+    if run_vc_ext or run_euvd_ext:
         from vulnparse_pin.utils.vulncheck_euvd import (
             VulnCheckEuvdCache,
             load_euvd_snapshot,
@@ -420,13 +502,13 @@ def run_intel_command(args: Any) -> int:
             refresh_vulncheck_kev_online,
         )
 
-        if offline_mode and (vc_online or euvd_online):
+        if offline_mode and ((run_vc_ext and vc_online) or (run_euvd_ext and euvd_online)):
             raise VppError(
                 "Refusing online VulnCheck KEV++ / ENISA EUVD refresh in --offline mode.",
                 exit_code=2,
             )
 
-        if vc_arg:
+        if run_vc_ext and vc_arg:
             if _is_http_url(vc_arg) or _has_url_scheme(vc_arg):
                 raise VppError(
                     f"--vulncheck-kev expects a local snapshot path, not a URL: {vc_arg}",
@@ -439,7 +521,7 @@ def run_intel_command(args: Any) -> int:
                 forbid_symlinks_always=True,
                 require_regular_file=True,
             )
-        if euvd_arg:
+        if run_euvd_ext and euvd_arg:
             if _is_http_url(euvd_arg) or _has_url_scheme(euvd_arg):
                 raise VppError(
                     f"--euvd expects a local snapshot path, not a URL: {euvd_arg}",
@@ -458,7 +540,7 @@ def run_intel_command(args: Any) -> int:
         except (FilePathError, FilePermissionError, OSError, ValueError) as exc:
             raise VppError(f"Failed to open VulnCheck/EUVD cache: {exc}", exit_code=1) from exc
 
-        if vc_arg:
+        if run_vc_ext and vc_arg:
             try:
                 vc_file = prevalidate_path_fn(
                     pfh,
@@ -475,7 +557,7 @@ def run_intel_command(args: Any) -> int:
                 raise VppError(f"Failed to import VulnCheck KEV++ snapshot '{vc_arg}': {exc}", exit_code=1) from exc
             synced.append("vulncheck_kev")
 
-        if euvd_arg:
+        if run_euvd_ext and euvd_arg:
             try:
                 euvd_file = prevalidate_path_fn(
                     pfh,
@@ -492,7 +574,7 @@ def run_intel_command(args: Any) -> int:
                 raise VppError(f"Failed to import ENISA EUVD snapshot '{euvd_arg}': {exc}", exit_code=1) from exc
             synced.append("euvd")
 
-        if vc_online:
+        if run_vc_ext and vc_online:
             try:
                 refresh_vulncheck_kev_online(
                     cache=vc_cache,
@@ -503,7 +585,7 @@ def run_intel_command(args: Any) -> int:
                 raise VppError(f"VulnCheck KEV++ online refresh failed: {exc}", exit_code=1) from exc
             synced.append("vulncheck_kev")
 
-        if euvd_online:
+        if run_euvd_ext and euvd_online:
             try:
                 refresh_euvd_online(
                     cache=vc_cache,

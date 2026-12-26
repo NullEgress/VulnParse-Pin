@@ -43,6 +43,9 @@ from vulnparse_pin.core.apppaths import AppPaths
 from vulnparse_pin.core.assets_context import (
     AssetContextMatcher,
     DecisionsRegistry,
+    assert_decision_target_not_protected,
+    assert_workspace_output_target_not_protected,
+    collect_workspace_config_protected_targets,
     discover_yaml_overlay_files,
     locked_yaml_file,
     make_deterministic_decision_id,
@@ -935,6 +938,8 @@ class VppApp(App[None]):
         page_size: int = 50,
         config_bundle: Optional[RuntimeConfigBundle] = None,
         app_paths: Optional[AppPaths] = None,
+        workspace_config: Optional[Any] = None,
+        workspace_config_path: Optional[Union[str, Path]] = None,
     ) -> None:
         super().__init__()
         self.db_path = Path(db_path)
@@ -948,6 +953,12 @@ class VppApp(App[None]):
         self.page_size = max(1, int(page_size))
         self.config_bundle = config_bundle
         self.app_paths = app_paths
+        self.workspace_config = workspace_config
+        self.workspace_config_path = (
+            Path(workspace_config_path)
+            if workspace_config_path is not None and str(workspace_config_path).strip()
+            else None
+        )
 
         self.filter_priority: Optional[str] = None
         self.filter_track: Optional[str] = None
@@ -1751,6 +1762,49 @@ class VppApp(App[None]):
 
         try:
             pfh = self._ensure_pfh()
+            raw_out_str = (
+                os.fspath(self.output_dir)
+                if isinstance(self.output_dir, os.PathLike)
+                else str(self.output_dir)
+            )
+            if not isinstance(raw_out_str, str) or not raw_out_str.strip() or "\x00" in raw_out_str:
+                raise ValueError(
+                    "TUI Dossier Export Directory path must be a non-empty string without NUL bytes."
+                )
+            raw_out_dir = Path(raw_out_str.strip()).expanduser()
+            prefix = (
+                f"{_renderer._safe_filename_stem(finding_id)}_dossier"
+                if finding_id is not None
+                else "dossier"
+            )
+            cfg_dirs: List[Path] = []
+            app_paths = getattr(self, "app_paths", None)
+            if app_paths is not None and getattr(app_paths, "config_dir", None) is not None:
+                cfg_dirs.append(Path(app_paths.config_dir))
+            if getattr(pfh, "root_dir", None) is not None:
+                cfg_dirs.append(Path(pfh.root_dir))
+            extra_pdirs: List[Path] = []
+            tpl_dir = getattr(self, "template_dir", None)
+            if tpl_dir is not None:
+                extra_pdirs.append(Path(tpl_dir))
+            db_for_guard = (
+                self.db_path
+                if self.db_path and str(self.db_path) != ":memory:"
+                else None
+            )
+            for planned_name in (f"{prefix}.md", f"{prefix}.html"):
+                assert_workspace_output_target_not_protected(
+                    raw_out_dir / planned_name,
+                    label="TUI Dossier Export File",
+                    is_dir=False,
+                    workspace_config=getattr(self, "workspace_config", None),
+                    workspace_config_path=getattr(self, "workspace_config_path", None),
+                    db_path=db_for_guard,
+                    assets_path=getattr(self, "assets_path", None),
+                    decisions_path=getattr(self, "decisions_path", None),
+                    config_dirs=cfg_dirs,
+                    extra_protected_dirs=extra_pdirs,
+                )
             out_dir = authorize_output_dir(pfh, self.output_dir, label="TUI Dossier Export Directory")
             with VppDatabase(self.db_path, read_only=True) as db:
                 bundle = _renderer.export_dossier_bundle(
@@ -1983,8 +2037,25 @@ class VppApp(App[None]):
                     log=False,
                 )
 
+            ws_p_paths, ws_p_dirs, ws_root_cfg = collect_workspace_config_protected_targets(
+                self.workspace_config,
+                self.workspace_config_path,
+            )
             decisions_src = self._resolve_default_decisions_path()
             _check_no_symlinks_or_loops(decisions_src, label="TUI Decisions Config")
+            assert_decision_target_not_protected(
+                decisions_src,
+                label="TUI Decisions Config",
+                allow_dir_target=True,
+                protected_paths=ws_p_paths,
+                protected_dirs=ws_p_dirs,
+                db_path=self.db_path if self.db_path and str(self.db_path) != ":memory:" else None,
+                workspace_root=ws_root_cfg,
+                assets_path=self.assets_path,
+                config_dirs=(self.app_paths.config_dir,) if self.app_paths is not None else (),
+                workspace_config=self.workspace_config,
+                workspace_config_path=self.workspace_config_path,
+            )
             if os.path.lexists(str(decisions_src)):
                 st_dec = os.lstat(decisions_src)
                 if stat.S_ISDIR(st_dec.st_mode):
@@ -2061,6 +2132,12 @@ class VppApp(App[None]):
                     db_record_fn=record_deferral_db_update,
                     triage_pass_cls=TriageDecisionPass,
                     remediation_pass_cls=RemediationPass,
+                    workspace_config=self.workspace_config,
+                    workspace_config_path=self.workspace_config_path,
+                    assets_path=self.assets_path,
+                    workspace_root=ws_root_cfg,
+                    protected_paths=ws_p_paths,
+                    protected_dirs=ws_p_dirs,
                 )
             )
             saved = tx_result.decision

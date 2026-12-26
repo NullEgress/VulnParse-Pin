@@ -676,6 +676,13 @@ def _run_diff_re_enrich(
                 except (TypeError, ValueError):
                     re_eval_fn(db, target_source_id, re_enriched_id)
 
+            raw_args_db = getattr(args, "db", None)
+            raw_args_db_str = str(raw_args_db).strip() if raw_args_db is not None else ""
+            re_db_hint: Optional[str] = (
+                raw_args_db_str
+                if (raw_args_db_str and raw_args_db_str != ":memory:")
+                else (str(db_path) if str(db_path).strip() != ":memory:" else None)
+            )
             try:
                 return diff_engine_cls(db, decisions_registry=decisions_reg).compare(
                     base_id,
@@ -685,6 +692,7 @@ def _run_diff_re_enrich(
                     handoff_hmac_key=handoff_signing_val,
                     auto_verify_recorded_handoffs=(not bool(verify_handoffs)),
                     pfh=pfh,
+                    db_path_hint=re_db_hint,
                 )
             except (ValueError, FilePathError, FilePermissionError, OSError, duckdb.Error) as exc:
                 raise VppError(str(exc), exit_code=1) from exc
