@@ -1465,7 +1465,7 @@ def test_p1_erg_readme_field_testers_discussions_url() -> None:
     assert heading in readme_text
     section_after = readme_text.split(heading, 1)[1]
     section_body = section_after.split("\n## ", 1)[0]
-    expected_url = "https://github.com/QT-Ashley/VulnParse-Pin/discussions"
+    expected_url = "https://github.com/NullEgress/VulnParse-Pin/discussions"
     assert expected_url in section_body
     assert f"({expected_url})" in section_body
 

@@ -73,7 +73,7 @@ vpp_trivy_gate:
     # with entrypoint: [""] and remove this before_script pip install block since vpp is
     # pre-installed in read-only /opt/vpp-venv for USER 10001):
     #   image:
-    #     name: ghcr.io/qt-ashley/vulnparse-pin:2.2.0
+    #     name: ghcr.io/nullegress/vulnparse-pin:2.2.0
     #     entrypoint: [""]
     - python -m pip install --no-cache-dir "vulnparse-pin==2.2.0"
 

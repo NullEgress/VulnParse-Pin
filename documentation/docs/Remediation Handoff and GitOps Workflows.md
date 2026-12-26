@@ -63,7 +63,7 @@ vpp diff --db .vpp.db --base wave1 --target wave2 \
   --fail-on handoff-unverified
 ```
 
-*(Note: `--base` and `--target` are convenient option aliases for positional `base` and `target` arguments on `vpp diff`. You can also pass a stored `hof_v1_...` ID directly to `--verify-handoff`, or pass `--handoff-hmac-env` to require a valid HMAC signature during verification. Ready-to-copy CI pipelines wiring this full loop are available in [`examples/ci/github-actions-vpp-closed-loop-gitops.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml) and [`examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml).)*
+*(Note: `--base` and `--target` are convenient option aliases for positional `base` and `target` arguments on `vpp diff`. You can also pass a stored `hof_v1_...` ID directly to `--verify-handoff`, or pass `--handoff-hmac-env` to require a valid HMAC signature during verification. Ready-to-copy CI pipelines wiring this full loop are available in [`examples/ci/github-actions-vpp-closed-loop-gitops.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml) and [`examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml).)*
 
 #### Exact Verification Statuses
 
@@ -173,8 +173,8 @@ When teams or agents update shared `decisions.yaml` / `decisions.d/` or `assets.
 
 - [BOD 26-04 Forensic Triage Tutorial](BOD%2026-04%20Forensic%20Triage%20Tutorial.md)
 - [ADR-0005: Remediation Handoff (`RemediationHandoff@1.0`) & Zero-Server GitOps Seam](adr/ADR-0005-remediation-handoff-and-gitops.md)
-- [GitHub Actions Closed-Loop GitOps CI Template](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml)
-- [GitLab CI Closed-Loop GitOps CI Template](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml)
+- [GitHub Actions Closed-Loop GitOps CI Template](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml)
+- [GitLab CI Closed-Loop GitOps CI Template](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml)
 - [Accuracy and Validation Benchmarks](Accuracy%20and%20Validation%20Benchmarks.md)
 - [Workflow Examples](Workflow%20Examples.md)
 - [Configs Reference](Configs.md)

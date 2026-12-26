@@ -133,4 +133,4 @@ pytest tests/test_cli_v2.py tests/test_cli_v21_roundtable.py tests/test_iter2_cr
 - [Pipeline System](Pipeline%20System.md)
 - [Enrichment Seam Contract](Enrichment%20Seam%20Contract.md)
 - [Config Seam Contract](Config%20Seam%20Contract.md)
-- [Contributing](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/CONTRIBUTING.md)
+- [Contributing](https://github.com/NullEgress/VulnParse-Pin/blob/main/CONTRIBUTING.md)

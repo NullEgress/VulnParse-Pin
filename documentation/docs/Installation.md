@@ -16,7 +16,7 @@ Install directly from the official [`QT-Ashley/homebrew-tap-vpp`](https://github
 brew install qt-ashley/tap-vpp/vulnparse-pin
 ```
 
-- **Precompiled bottles:** CI-built bottles for `arm64_sequoia` (Apple Silicon macOS), `x86_64_linux`, and `arm64_linux` are hosted on [GitHub Releases](https://github.com/QT-Ashley/VulnParse-Pin/releases) for fast installation without compiling from source.
+- **Precompiled bottles:** CI-built bottles for `arm64_sequoia` (Apple Silicon macOS), `x86_64_linux`, and `arm64_linux` are hosted on [GitHub Releases](https://github.com/NullEgress/VulnParse-Pin/releases) for fast installation without compiling from source.
 - **What is included:** Depends on Homebrew `python@3.12`, bundles the `[ui]` (`textual`) extra, and installs `vpp`, `vulnparse-pin`, `vpp.1`/`vulnparse-pin.1` man pages, and `bash`, `zsh`, and `fish` completions.
 
 ### Debian / Ubuntu / Kali (APT & `.deb`)
@@ -58,7 +58,7 @@ sudo dnf install -y vulnparse-pin
 
 ### Air-Gapped Package Download & Verification
 
-For offline or air-gapped hosts, download the `.deb` (`amd64` or `arm64`) or `.rpm` (`x86_64` or `aarch64`) package together with `SHA256SUMS` and `SHA256SUMS.asc` from [GitHub Releases](https://github.com/QT-Ashley/VulnParse-Pin/releases) (and the signing key from `https://pkg.vulnparse-pin.com/gpg.key`):
+For offline or air-gapped hosts, download the `.deb` (`amd64` or `arm64`) or `.rpm` (`x86_64` or `aarch64`) package together with `SHA256SUMS` and `SHA256SUMS.asc` from [GitHub Releases](https://github.com/NullEgress/VulnParse-Pin/releases) (and the signing key from `https://pkg.vulnparse-pin.com/gpg.key`):
 
 ```bash
 # 1. Import the release GPG key and verify the signed checksum manifest
@@ -67,7 +67,7 @@ gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 
 # 2. (Optional, where GitHub CLI is available) Verify SLSA build provenance
-gh attestation verify vulnparse-pin_2.2.0-1_amd64.deb --repo QT-Ashley/VulnParse-Pin
+gh attestation verify vulnparse-pin_2.2.0-1_amd64.deb --repo NullEgress/VulnParse-Pin
 
 # 3. Install offline with zero system Python or internet access required
 sudo dpkg -i vulnparse-pin_2.2.0-1_amd64.deb
@@ -213,6 +213,6 @@ VulnParse-Pin supports the following environment variables across runtime storag
 
 ## Additional Notes
 
-- **Distribution format (`v2.0.0+`)**: Starting with `v2.1.0`, VulnParse-Pin ships as GPG-signed universal `.deb` and `.rpm` packages (via `https://pkg.vulnparse-pin.com/apt` and `https://pkg.vulnparse-pin.com/rpm`) and Homebrew bottles (`QT-Ashley/homebrew-tap-vpp`) with bundled CPython `3.12.16` and `[ui]`, alongside standard attested Python wheels and source distributions via PyPI and [GitHub Releases](https://github.com/QT-Ashley/VulnParse-Pin/releases) (`SHA256SUMS`, `SHA256SUMS.asc`, and SLSA provenance attestations), multi-arch OCI container images at `ghcr.io/qt-ashley/vulnparse-pin`, and a root source [Dockerfile](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/Dockerfile) (PyInstaller `--onefile` binaries were retired after `v1.2.2`). For containerized, systemd, Kubernetes, or air-gapped deployments, see [Deployment Options](Deployment%20Options.md).
-- **Support**: For questions or issues, visit [GitHub Issues](https://github.com/QT-Ashley/VulnParse-Pin/issues) or email [support@vulnparse-pin.com](mailto:support@vulnparse-pin.com).
+- **Distribution format (`v2.0.0+`)**: Starting with `v2.1.0`, VulnParse-Pin ships as GPG-signed universal `.deb` and `.rpm` packages (via `https://pkg.vulnparse-pin.com/apt` and `https://pkg.vulnparse-pin.com/rpm`) and Homebrew bottles (`QT-Ashley/homebrew-tap-vpp`) with bundled CPython `3.12.16` and `[ui]`, alongside standard attested Python wheels and source distributions via PyPI and [GitHub Releases](https://github.com/NullEgress/VulnParse-Pin/releases) (`SHA256SUMS`, `SHA256SUMS.asc`, and SLSA provenance attestations), multi-arch OCI container images at `ghcr.io/nullegress/vulnparse-pin`, and a root source [Dockerfile](https://github.com/NullEgress/VulnParse-Pin/blob/main/Dockerfile) (PyInstaller `--onefile` binaries were retired after `v1.2.2`). For containerized, systemd, Kubernetes, or air-gapped deployments, see [Deployment Options](Deployment%20Options.md).
+- **Support**: For questions or issues, visit [GitHub Issues](https://github.com/NullEgress/VulnParse-Pin/issues) or email [support@vulnparse-pin.com](mailto:support@vulnparse-pin.com).
 - **Upgrades**: Review [Upgrade and Migration](Upgrade%20and%20Migration.md) before upgrading from `v1.x` to `v2.0.0`.

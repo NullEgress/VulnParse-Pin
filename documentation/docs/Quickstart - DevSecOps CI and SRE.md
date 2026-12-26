@@ -142,10 +142,10 @@ Commit the generated YAML file in a normal pull request so AppSec or platform ow
 
 Start faster with the tested CI/CD pipeline templates included in this repository:
 
-- [GitHub Actions — Trivy + `vpp` Gate](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-trivy-vpp.yml)
-- [GitHub Actions — Closed-Loop GitOps Handoff & Verification](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml)
-- [GitLab CI — Trivy + `vpp` Gate](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-trivy-vpp.yml)
-- [GitLab CI — Closed-Loop GitOps Handoff & Verification](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml)
+- [GitHub Actions — Trivy + `vpp` Gate](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-trivy-vpp.yml)
+- [GitHub Actions — Closed-Loop GitOps Handoff & Verification](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml)
+- [GitLab CI — Trivy + `vpp` Gate](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-trivy-vpp.yml)
+- [GitLab CI — Closed-Loop GitOps Handoff & Verification](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml)
 
 **Customizing for your pipeline:** Tune `assets.d/`, `decisions.d/`, VEX policies, `--profile` (`default` vs. `bod-26-04`), and `--ml-mode` (`off`, `shadow`, `active`) to match each repository's risk bar.
 

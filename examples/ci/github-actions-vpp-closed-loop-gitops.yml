@@ -54,7 +54,7 @@ jobs:
           # examples/deploy/requirements-runtime.txt (plus a pinned vulnparse-pin wheel hash):
           #   python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements-vpp.txt
           # Or run the hardened read-only container image directly:
-          #   ghcr.io/qt-ashley/vulnparse-pin:2.2.0
+          #   ghcr.io/nullegress/vulnparse-pin:2.2.0
           python -m pip install --no-cache-dir "vulnparse-pin==2.2.0"
 
       - name: Collect scans (pinned Trivy SARIF fallback when scans/ is empty)

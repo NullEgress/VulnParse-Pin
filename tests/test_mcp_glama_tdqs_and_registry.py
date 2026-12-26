@@ -121,7 +121,7 @@ def test_pillar1_glama_registry_and_plugin_manifests_strict_parity(tmp_path: Pat
     assert server_path.is_file()
     srv_doc = json.loads(server_path.read_text(encoding="utf-8"))
     assert srv_doc["$schema"] == "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
-    assert srv_doc["name"] == "io.github.QT-Ashley/vulnparse-pin"
+    assert srv_doc["name"] == "io.github.NullEgress/vulnparse-pin"
     assert 1 <= len(str(srv_doc["title"])) <= 100
     assert 1 <= len(str(srv_doc["description"])) <= 100
     assert srv_doc["version"] == __version__
@@ -143,13 +143,13 @@ def test_pillar1_glama_registry_and_plugin_manifests_strict_parity(tmp_path: Pat
         assert isinstance(env_item.get("isSecret"), bool)
 
     oci_pkg = by_reg["oci"]
-    assert oci_pkg["identifier"] == f"ghcr.io/qt-ashley/vulnparse-pin:{__version__}"
+    assert oci_pkg["identifier"] == f"ghcr.io/nullegress/vulnparse-pin:{__version__}"
     assert oci_pkg["transport"]["type"] == "stdio"
     assert isinstance(oci_pkg.get("packageArguments"), list) and len(oci_pkg["packageArguments"]) >= 1
 
     # 3. PyPI/MCP Registry ownership HTML marker in root README.md
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "<!-- mcp-name: io.github.QT-Ashley/vulnparse-pin -->" in readme_text
+    assert "<!-- mcp-name: io.github.NullEgress/vulnparse-pin -->" in readme_text
 
     # 4. Root and plugin MCP configs + plugin.json + logo.svg
     manifest_rel_paths = [

@@ -137,16 +137,16 @@ An undocumented host (`shadow-rogue.example.invalid`, open port `8888`) was obse
 
 ## Browse the Sanitized Validation Pack & Reproduce Offline
 
-All 10 sanitized deliverables live in the public [`examples/validation-reports/`](https://github.com/QT-Ashley/VulnParse-Pin/tree/main/examples/validation-reports) directory on GitHub:
+All 10 sanitized deliverables live in the public [`examples/validation-reports/`](https://github.com/NullEgress/VulnParse-Pin/tree/main/examples/validation-reports) directory on GitHub:
 
-- [Validation Pack Overview (`README.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/README.md)
-- [Executive Validation Report (`executive_validation_report.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/executive_validation_report.md)
-- [Interactive Offline Remediation Simulator (`wave2_remediation_simulator.html`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/wave2_remediation_simulator.html)
-- [Wave 2 Executive Roadmap — Markdown (`wave2_executive_roadmap.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/wave2_executive_roadmap.md) | [Printable HTML (`wave2_executive_roadmap.html`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/wave2_executive_roadmap.html)
-- [Wave 2 Decision Defense Dossier — Markdown (`wave2_decision_dossier.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/wave2_decision_dossier.md) | [Printable HTML (`wave2_decision_dossier.html`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/wave2_decision_dossier.html)
-- [Wave 1 -> Wave 2 Drift & Stale-Waiver Diff (`wave1_to_wave2_diff.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/wave1_to_wave2_diff.md)
-- [Counterfactual QBR Simulation (`qbr_simulation_clear_kev.md`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/qbr_simulation_clear_kev.md)
-- [Structured Metrics Snapshot (`sanitized_metrics_summary.json`)](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/validation-reports/sanitized_metrics_summary.json)
+- [Validation Pack Overview (`README.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/README.md)
+- [Executive Validation Report (`executive_validation_report.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/executive_validation_report.md)
+- [Interactive Offline Remediation Simulator (`wave2_remediation_simulator.html`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/wave2_remediation_simulator.html)
+- [Wave 2 Executive Roadmap — Markdown (`wave2_executive_roadmap.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/wave2_executive_roadmap.md) | [Printable HTML (`wave2_executive_roadmap.html`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/wave2_executive_roadmap.html)
+- [Wave 2 Decision Defense Dossier — Markdown (`wave2_decision_dossier.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/wave2_decision_dossier.md) | [Printable HTML (`wave2_decision_dossier.html`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/wave2_decision_dossier.html)
+- [Wave 1 -> Wave 2 Drift & Stale-Waiver Diff (`wave1_to_wave2_diff.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/wave1_to_wave2_diff.md)
+- [Counterfactual QBR Simulation (`qbr_simulation_clear_kev.md`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/qbr_simulation_clear_kev.md)
+- [Structured Metrics Snapshot (`sanitized_metrics_summary.json`)](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/validation-reports/sanitized_metrics_summary.json)
 
 ### Reproduce Locally (100% Offline)
 

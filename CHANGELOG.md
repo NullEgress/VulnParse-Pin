@@ -292,7 +292,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Streaming Exporters & Chunked `RunManifest` (`utils/csv_exporter.py`, `utils/reportgen.py`, `utils/runmanifest.py`)**: Added `export_duckdb_csv` (with `_sanitize_csv_cell`), `export_duckdb_json` (streaming asset-by-asset), `build_runmanifest_from_db`, and 1 MB chunked `_file_sha256`.
 - **Subcommand CLI, Offline Demo & Textual TUI (`cli/args.py`, `main.py`, `ui/app.py`, `resources/demo/`)**: Added `scan`, `demo` (<2s 100% offline multi-scanner pack), `diff`, `ui` (optional `vulnparse-pin[ui]` Textual TUI with filters `1–4`/`t`/`k`/`u`/`/`, live `score_trace`, `d` diff tab, `e`/`E` dossier export, `f` deferral modal), `export`, `verify`, `defer`, and `intel` subcommands plus legacy flag compatibility shim.
 - **CI Templates, Scale Benchmark & Demo Capture**: Added copy-pasteable Trivy + `vpp` workflows in `examples/ci/` (`github-actions-trivy-vpp.yml`, `gitlab-ci-trivy-vpp.yml`), reproducible 500k–700k scale benchmark harness `benchmarks/bench_scale.py`, and Charm VHS script `documentation/demo/vpp-demo.tape`.
-- **Portable Multi-Arch OCI Container (`ghcr.io/qt-ashley/vulnparse-pin`)**: Added multi-stage non-root `Dockerfile` (`uid=10001`, `--read-only` rootfs compatible, `[ui]` Textual support) and multi-arch (`linux/amd64`, `linux/arm64`) GHCR publishing in `.github/workflows/release.yml` with pre-push read-only container smoke checks, SBOMs, and build provenance attestations.
+- **Portable Multi-Arch OCI Container (`ghcr.io/nullegress/vulnparse-pin`)**: Added multi-stage non-root `Dockerfile` (`uid=10001`, `--read-only` rootfs compatible, `[ui]` Textual support) and multi-arch (`linux/amd64`, `linux/arm64`) GHCR publishing in `.github/workflows/release.yml` with pre-push read-only container smoke checks, SBOMs, and build provenance attestations.
 - **Operational Regression Harness (`tests/operational/`)**: Added end-to-end operational test suites covering proprietary vendor-export torture cases, real-world workflows and deployment artifacts, TUI/CLI ergonomics, and documentation/examples truthfulness.
 
 ### Changed
@@ -724,13 +724,13 @@ Incident Response, forensics, and compliance teams can now rely on the RunManife
 - Fixed downstream scoring/reporting usage of asset identity to avoid relying on finding-level IDs.
 - Resolved various unused import and unused variable issues in parser modules.
 
-[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.2.0...HEAD
-[2.2.0]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.2...v2.2.0
-[2.1.2]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.1...v2.1.2
-[2.1.1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.1.0...v2.1.1
-[2.1.0]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.0.1...v2.1.0
-[2.0.1]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v2.0.0...v2.0.1
-[2.0.0]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v1.2.2...v2.0.0
+[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.2...v2.2.0
+[2.1.2]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.1...v2.1.2
+[2.1.1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.0...v2.1.1
+[2.1.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.0.1...v2.1.0
+[2.0.1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.0.0...v2.0.1
+[2.0.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v1.2.2...v2.0.0
 [1.2.2]: https://github.com/VulnParse-Pin/VulnParse-Pin/compare/v1.2.1...v1.2.2
 [1.2.0]: https://github.com/VulnParse-Pin/VulnParse-Pin/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/VulnParse-Pin/VulnParse-Pin/compare/v1.1.0...v1.1.1

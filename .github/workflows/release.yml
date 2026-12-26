@@ -734,7 +734,7 @@ jobs:
               if len(sdists) != 1:
                   raise SystemExit(f"Expected 1 sdist tarball in dist/, found {sdists}")
               sdist_sha = hashlib.sha256(sdists[0].read_bytes()).hexdigest()
-              sdist_url = f"https://github.com/QT-Ashley/VulnParse-Pin/releases/download/{release_tag}/{sdists[0].name}"
+              sdist_url = f"https://github.com/NullEgress/VulnParse-Pin/releases/download/{release_tag}/{sdists[0].name}"
               formula_out = work_root / "rendered-formula" / "vulnparse-pin.rb"
               subprocess.run(
                   [
@@ -1179,7 +1179,7 @@ jobs:
           fi
           SDIST_NAME="$(basename "${sdists[0]}")"
           SDIST_SHA256="$(sha256sum "${sdists[0]}" | awk '{print $1}')"
-          SDIST_URL="https://github.com/QT-Ashley/VulnParse-Pin/releases/download/${RELEASE_TAG}/${SDIST_NAME}"
+          SDIST_URL="https://github.com/NullEgress/VulnParse-Pin/releases/download/${RELEASE_TAG}/${SDIST_NAME}"
 
           python3 packaging/build_homebrew_bottle.py render-formula \
             --version "${RELEASE_VERSION}" \

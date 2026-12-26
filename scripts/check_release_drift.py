@@ -512,7 +512,7 @@ def check_changelog_parity(changelog_text: str, version: str) -> list[str]:
                 f"Gate 1: CHANGELOG.md contains stable heading '## [{base_ver}]' for pre-release version {target_ver!r}"
             )
         stable_unrel_re = re.compile(
-            rf"^\[Unreleased\]:\s+https://github\.com/QT-Ashley/VulnParse-Pin/compare/v{re.escape(base_ver)}\.\.\.HEAD\s*$",
+            rf"^\[Unreleased\]:\s+https://github\.com/NullEgress/VulnParse-Pin/compare/v{re.escape(base_ver)}\.\.\.HEAD\s*$",
             re.MULTILINE,
         )
         if stable_unrel_re.search(changelog_text):
@@ -520,7 +520,7 @@ def check_changelog_parity(changelog_text: str, version: str) -> list[str]:
                 f"Gate 1: CHANGELOG.md uses stable compare link v{base_ver}...HEAD for pre-release version {target_ver!r}"
             )
         stable_rel_re = re.compile(
-            rf"^\[{re.escape(base_ver)}\]:\s+https://github\.com/QT-Ashley/VulnParse-Pin/compare/\S+\.\.\.v{re.escape(base_ver)}\s*$",
+            rf"^\[{re.escape(base_ver)}\]:\s+https://github\.com/NullEgress/VulnParse-Pin/compare/\S+\.\.\.v{re.escape(base_ver)}\s*$",
             re.MULTILINE,
         )
         if stable_rel_re.search(changelog_text):
@@ -528,15 +528,15 @@ def check_changelog_parity(changelog_text: str, version: str) -> list[str]:
                 f"Gate 1: CHANGELOG.md contains stable bottom compare link [{base_ver}] for pre-release version {target_ver!r}"
             )
 
-    unreleased_link = f"[Unreleased]: https://github.com/QT-Ashley/VulnParse-Pin/compare/v{target_ver}...HEAD"
+    unreleased_link = f"[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v{target_ver}...HEAD"
     unreleased_link_re = re.compile(
-        rf"^\[Unreleased\]:\s+https://github\.com/QT-Ashley/VulnParse-Pin/compare/v{re.escape(target_ver)}\.\.\.HEAD\s*$",
+        rf"^\[Unreleased\]:\s+https://github\.com/NullEgress/VulnParse-Pin/compare/v{re.escape(target_ver)}\.\.\.HEAD\s*$",
         re.MULTILINE,
     )
     if not unreleased_link_re.search(changelog_text):
         issues.append(f"Gate 1: CHANGELOG.md missing compare link {unreleased_link!r}")
     rel_link_re = re.compile(
-        rf"^\[{re.escape(target_ver)}\]:\s+https://github\.com/QT-Ashley/VulnParse-Pin/compare/\S+\.\.\.v{re.escape(target_ver)}\s*$",
+        rf"^\[{re.escape(target_ver)}\]:\s+https://github\.com/NullEgress/VulnParse-Pin/compare/\S+\.\.\.v{re.escape(target_ver)}\s*$",
         re.MULTILINE,
     )
     if not rel_link_re.search(changelog_text):
@@ -586,10 +586,10 @@ def _check_gate1_version_manifests_and_tests(
                 issues.append(
                     f"Gate 1: server.json pypi package version={pkg_entry.get('version')!r} != {version!r}"
                 )
-            elif reg_type == "oci" and pkg_entry.get("identifier") != f"ghcr.io/qt-ashley/vulnparse-pin:{version}":
+            elif reg_type == "oci" and pkg_entry.get("identifier") != f"ghcr.io/nullegress/vulnparse-pin:{version}":
                 issues.append(
                     f"Gate 1: server.json oci identifier={pkg_entry.get('identifier')!r} "
-                    f"!= 'ghcr.io/qt-ashley/vulnparse-pin:{version}'"
+                    f"!= 'ghcr.io/nullegress/vulnparse-pin:{version}'"
                 )
 
     root_df = (repo_root / "Dockerfile").read_text(encoding="utf-8")
@@ -601,13 +601,13 @@ def _check_gate1_version_manifests_and_tests(
         issues.append(f"Gate 1: Dockerfile missing ARG VPP_VERSION=\"{version}\"")
     if f'ARG VPP_PYPI_VERSION="{version}"' not in deploy_df:
         issues.append(f"Gate 1: examples/deploy/Dockerfile missing ARG VPP_PYPI_VERSION=\"{version}\"")
-    if f"ghcr.io/qt-ashley/vulnparse-pin:{version}" not in compose_raw:
+    if f"ghcr.io/nullegress/vulnparse-pin:{version}" not in compose_raw:
         issues.append(
-            f"Gate 1: examples/deploy/docker-compose.yml missing ghcr.io/qt-ashley/vulnparse-pin:{version}"
+            f"Gate 1: examples/deploy/docker-compose.yml missing ghcr.io/nullegress/vulnparse-pin:{version}"
         )
-    if f"ghcr.io/qt-ashley/vulnparse-pin:{version}" not in k8s_raw:
+    if f"ghcr.io/nullegress/vulnparse-pin:{version}" not in k8s_raw:
         issues.append(
-            f"Gate 1: examples/deploy/k8s-cronjob-vpp-drift.yaml missing ghcr.io/qt-ashley/vulnparse-pin:{version}"
+            f"Gate 1: examples/deploy/k8s-cronjob-vpp-drift.yaml missing ghcr.io/nullegress/vulnparse-pin:{version}"
         )
 
     changelog_text = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -1634,12 +1634,12 @@ def _check_gate6_docs_and_mkdocs(repo_root: Path, version: str) -> list[str]:
             issues.append(f"Gate 6: unexpectedly few mkdocs.yml nav entries ({nav_count})")
 
     doc_targets: list[tuple[Path, str]] = [
-        (repo_root / "README.md", f"ghcr.io/qt-ashley/vulnparse-pin:{base_ver}"),
+        (repo_root / "README.md", f"ghcr.io/nullegress/vulnparse-pin:{base_ver}"),
         (repo_root / "examples" / "README.md", f"# VulnParse-Pin v{base_ver} Runnable Examples"),
         (repo_root / "plugins" / "vpp-mcp" / "README.md", f"v{base_ver}"),
         (docs_dir / "Installation.md", f"vulnparse-pin_{base_ver}-1_amd64.deb"),
         (docs_dir / "Installation.md", f"vulnparse-pin-{base_ver}-1.x86_64.rpm"),
-        (docs_dir / "Deployment Options.md", f"ghcr.io/qt-ashley/vulnparse-pin:{base_ver}"),
+        (docs_dir / "Deployment Options.md", f"ghcr.io/nullegress/vulnparse-pin:{base_ver}"),
         (docs_dir / "Deployment Options.md", "VPP_PYPI_SHA256"),
         (docs_dir / "Getting Started In 5 Minutes.md", f"**v{base_ver}**"),
         (docs_dir / "Security Features.md", f"VulnParse-Pin v{base_ver}"),

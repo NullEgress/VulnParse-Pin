@@ -674,11 +674,11 @@ def render_man_page(
             ".br",
             "Project documentation: https://vulnparse\\-pin.com/docs",
             ".br",
-            "Source repository: https://github.com/QT\\-Ashley/VulnParse\\-Pin",
+            "Source repository: https://github.com/NullEgress/VulnParse\\-Pin",
         ]
         if spec.prog in DEFAULT_PROGS
         else [
-            "Source repository: https://github.com/QT\\-Ashley/VulnParse\\-Pin",
+            "Source repository: https://github.com/NullEgress/VulnParse\\-Pin",
         ]
     )
     lines.extend([

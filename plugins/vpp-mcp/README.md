@@ -1,6 +1,6 @@
 # VulnParse-Pin MCP Plugin (`vpp-mcp`)
 
-[![vpp-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/QT-Ashley/VulnParse-Pin/badges/score.svg)](https://glama.ai/mcp/servers/QT-Ashley/VulnParse-Pin)
+[![vpp-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/NullEgress/VulnParse-Pin/badges/score.svg)](https://glama.ai/mcp/servers/NullEgress/VulnParse-Pin)
 
 Local-first MCP server and interactive browser workbench (`ui://vpp/workbench.html`) for VulnParse-Pin v2.2.0. Connect AI assistants or IDE agents directly to your local `.vpp.db` workspace without exposing raw SQL or sending scan data to external services.
 
@@ -65,7 +65,7 @@ The server exposes `prompts/list` and `prompts/get` (with fail-closed argument v
 This repository ships ready-to-use manifests for MCP registries and desktop/IDE clients:
 
 - `glama.json` — Strict Glama directory manifest (`https://glama.ai/mcp/schemas/server.json`).
-- `server.json` — Official MCP Registry `2025-12-11` manifest (`io.github.QT-Ashley/vulnparse-pin`) covering both PyPI (`uvx`) and OCI (`ghcr.io/qt-ashley/vulnparse-pin`) distributions.
+- `server.json` — Official MCP Registry `2025-12-11` manifest (`io.github.NullEgress/vulnparse-pin`) covering both PyPI (`uvx`) and OCI (`ghcr.io/nullegress/vulnparse-pin`) distributions.
 - `mcp.json`, `.mcp.json`, and `plugins/vpp-mcp/{plugin.json,mcp.json,.mcp.json,mcp_config.json,assets/logo.svg}` — Preconfigured `stdio` client and plugin descriptors.
 
 ## Interactive 8-Tab Workbench (`ui://vpp/workbench.html`)

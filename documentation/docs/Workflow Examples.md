@@ -2,7 +2,7 @@
 
 This guide provides plain-English, end-to-end recipes for **VulnParse-Pin v2.2.0 (`vpp`)** across all six operational workflows—from a 60-second solo triage demo to scoped AI coding agents, VEX-enforced CI gates, zero-server GitOps teams, Cloud OCSF + 11-source CMDB pipelines, and federal/air-gapped enclaves.
 
-All 16 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`, `init`, `config`) pair directly with the runnable configs, CI templates, and shell scripts in [`examples/`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/README.md).
+All 16 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`, `init`, `config`) pair directly with the runnable configs, CI templates, and shell scripts in [`examples/`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/README.md).
 
 > **Honest Reachability Boundary:** `vpp` evaluates **Network & Operational Reachability** using confirmed Nmap open ports (`--nmap`), declarative `assets.yaml` / `assets.d/` exposure rules, OpenVEX/CycloneDX VEX claims (`--vex`), `ACI@2.0` / `ACI@3.0` capability inference, and `detection_mode` Signal Reliability weighting. It does **not** perform AST source-code call-graph reachability or eBPF kernel execution tracing.
 
@@ -95,8 +95,8 @@ Key bindings available inside `vpp ui`:
 
 For client assessments and quarterly business reviews (QBRs), ingest infrastructure, container, DAST, and Nmap discovery files into one persistent engagement workspace (`.vpp.db`), simulate which minimum patches eliminate the most risk, deliver offline HTML/Markdown reports, and verify remediation on re-test.
 
-- Runnable script: [`examples/workflows/mssp-assessment.sh`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/workflows/mssp-assessment.sh)
-- Example configs: [`examples/configs/assets.example.yaml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/configs/assets.example.yaml), [`examples/configs/decisions.example.yaml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/configs/decisions.example.yaml)
+- Runnable script: [`examples/workflows/mssp-assessment.sh`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/workflows/mssp-assessment.sh)
+- Example configs: [`examples/configs/assets.example.yaml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/configs/assets.example.yaml), [`examples/configs/decisions.example.yaml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/configs/decisions.example.yaml)
 
 ```bash
 # 1. Initial multi-scanner assessment
@@ -248,10 +248,10 @@ vpp gui --db .vpp.db \
 
 Pair SARIF outputs (Trivy, Grype, Semgrep, OpenGrep, CodeQL), Cloud OCSF exports (`.jsonl.gz`), and VEX documents (`--vex`) in CI so pipelines block real risks—not noise—while writing concise PR summaries.
 
-- GitHub Actions Trivy SARIF starter template: [`examples/ci/github-actions-trivy-vpp.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-trivy-vpp.yml) (SHA/digest-pinned Trivy SARIF scan, `assets.d/`/`decisions.d/` auto-detection, `vpp verify`, sealed dossier export, and `vpp diff --fail-on stale-assumption` with fork-PR Step Summary fallback)
-- GitLab CI Trivy SARIF starter template: [`examples/ci/gitlab-ci-trivy-vpp.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-trivy-vpp.yml) (digest-pinned Trivy and Python images, `assets.d/`/`decisions.d/` auto-detection, MR `policy: pull` cache isolation, `vpp verify`, dossier/roadmap export, and `vpp diff`)
-- GitHub Actions closed-loop GitOps starter template: [`examples/ci/github-actions-vpp-closed-loop-gitops.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml) (multi-source `scans/` + `vex/` + Trivy fallback, `assets.d/`/`decisions.d/` auto-detection, Shadow-IT `vpp assets audit --fail-on shadow`, `RemediationHandoff@1.0` `agent-pr-bundle` export, and `--verify-handoff --fail-on handoff-unverified` PR verification)
-- GitLab CI closed-loop GitOps starter template: [`examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml) (multi-source `scans/` + `vex/` + Trivy SARIF, `assets.d/`/`decisions.d/` auto-detection, MR `policy: pull` cache isolation, Shadow-IT audit, `RemediationHandoff@1.0` export, and `--verify-handoff --fail-on handoff-unverified`)
+- GitHub Actions Trivy SARIF starter template: [`examples/ci/github-actions-trivy-vpp.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-trivy-vpp.yml) (SHA/digest-pinned Trivy SARIF scan, `assets.d/`/`decisions.d/` auto-detection, `vpp verify`, sealed dossier export, and `vpp diff --fail-on stale-assumption` with fork-PR Step Summary fallback)
+- GitLab CI Trivy SARIF starter template: [`examples/ci/gitlab-ci-trivy-vpp.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-trivy-vpp.yml) (digest-pinned Trivy and Python images, `assets.d/`/`decisions.d/` auto-detection, MR `policy: pull` cache isolation, `vpp verify`, dossier/roadmap export, and `vpp diff`)
+- GitHub Actions closed-loop GitOps starter template: [`examples/ci/github-actions-vpp-closed-loop-gitops.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/github-actions-vpp-closed-loop-gitops.yml) (multi-source `scans/` + `vex/` + Trivy fallback, `assets.d/`/`decisions.d/` auto-detection, Shadow-IT `vpp assets audit --fail-on shadow`, `RemediationHandoff@1.0` `agent-pr-bundle` export, and `--verify-handoff --fail-on handoff-unverified` PR verification)
+- GitLab CI closed-loop GitOps starter template: [`examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/ci/gitlab-ci-vpp-closed-loop-gitops.yml) (multi-source `scans/` + `vex/` + Trivy SARIF, `assets.d/`/`decisions.d/` auto-detection, MR `policy: pull` cache isolation, Shadow-IT audit, `RemediationHandoff@1.0` export, and `--verify-handoff --fail-on handoff-unverified`)
 
 ```bash
 # 1. Produce Trivy SARIF (vuln + misconfig)
@@ -380,7 +380,7 @@ python3 scripts/pull_cmdb_snapshot.py \
   --output servicenow_snapshot.json
 ```
 
-See [`scripts/pull_cmdb_snapshot.py`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/scripts/pull_cmdb_snapshot.py) for `qualys` (`QUALYS_USERNAME` / `QUALYS_PASSWORD`) and `crowdstrike` (`CROWDSTRIKE_CLIENT_ID` / `CROWDSTRIKE_CLIENT_SECRET`) options.
+See [`scripts/pull_cmdb_snapshot.py`](https://github.com/NullEgress/VulnParse-Pin/blob/main/scripts/pull_cmdb_snapshot.py) for `qualys` (`QUALYS_USERNAME` / `QUALYS_PASSWORD`) and `crowdstrike` (`CROWDSTRIKE_CLIENT_ID` / `CROWDSTRIKE_CLIENT_SECRET`) options.
 
 2. **Compile & Merge Across All 11 Inventory Compilers (`vpp assets compile`):**
 
@@ -494,7 +494,7 @@ See [BOD 26-04 Forensic Triage Tutorial](BOD%2026-04%20Forensic%20Triage%20Tutor
 
 Prepare HMAC-signed threat-intelligence caches on a connected staging host, verify integrity metadata, transfer the bundle across the air gap (or mount the cache directory read-only inside containers), and scan strictly offline with `--portable --enforce-root-read`:
 
-- Runnable script: [`examples/workflows/airgapped-sync-and-scan.sh`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/workflows/airgapped-sync-and-scan.sh)
+- Runnable script: [`examples/workflows/airgapped-sync-and-scan.sh`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/workflows/airgapped-sync-and-scan.sh)
 
 ```bash
 # === On connected staging host ===
@@ -549,8 +549,8 @@ export VPP_DUCKDB_THREADS="4"
 vpp scan large_scan.nessus --allow-large --offline --profile bod-26-04 --db large.vpp.db
 ```
 
-- Runnable script: [`examples/workflows/scheduled-kev-drift-check.sh`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/workflows/scheduled-kev-drift-check.sh)
-- Scheduler & container templates: [`examples/deploy/docker-compose.yml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/deploy/docker-compose.yml), [`examples/deploy/k8s-cronjob-vpp-drift.yaml`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/deploy/k8s-cronjob-vpp-drift.yaml), [`examples/deploy/systemd/vpp-drift.service`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/deploy/systemd/vpp-drift.service), [`examples/deploy/systemd/vpp-drift.timer`](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/deploy/systemd/vpp-drift.timer)
+- Runnable script: [`examples/workflows/scheduled-kev-drift-check.sh`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/workflows/scheduled-kev-drift-check.sh)
+- Scheduler & container templates: [`examples/deploy/docker-compose.yml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/deploy/docker-compose.yml), [`examples/deploy/k8s-cronjob-vpp-drift.yaml`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/deploy/k8s-cronjob-vpp-drift.yaml), [`examples/deploy/systemd/vpp-drift.service`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/deploy/systemd/vpp-drift.service), [`examples/deploy/systemd/vpp-drift.timer`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/deploy/systemd/vpp-drift.timer)
 
 ```bash
 export VP_FEED_CACHE_HMAC_KEY="replace-with-strong-random-secret"
@@ -589,4 +589,4 @@ See [Deployment Options — Signed Webhook Receiver Verification](Deployment%20O
 - [Usage Guide](Usage.md)
 - [RunManifest Overview](RunManifest.md)
 - [Output Interpretation](Output%20Interpretation.md)
-- [Runnable Examples Index](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/examples/README.md)
+- [Runnable Examples Index](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/README.md)

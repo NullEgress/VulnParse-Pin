@@ -20,7 +20,7 @@
     "url": "https://vulnparse-pin.com"
   },
   "homepage": "https://vulnparse-pin.com/docs",
-  "repository": "https://github.com/QT-Ashley/VulnParse-Pin",
+  "repository": "https://github.com/NullEgress/VulnParse-Pin",
   "license": "Apache-2.0",
   "keywords": [
     "mcp",

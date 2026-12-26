@@ -35,7 +35,7 @@ This document tracks shipped milestones and upcoming work for VulnParse-Pin (`vp
 
 - [done] **Apache-2.0 Forward Cut & Zero-Copyleft Runtime** — Relicense `v2.0.0+` to `Apache-2.0` (`v1.0.0–v1.2.2` remain `AGPL-3.0-or-later`); clean-room Apache-2.0 CVSS v2/v3/v4 calculator; streaming `lxml`; PEP 639 wheels, SLSA build provenance, and CycloneDX SBOM generation.
 - [done] **DuckDB Local Workspace (`.vpp.db`)** — Persistent columnar workspace with `0o600` POSIX permissions, symlink rejection, Appender bulk ingestion, deterministic cross-scanner deduplication, and parameterized paged queries.
-- [done] **Canonical v2 Identity, Streaming Parsers & Dual-Track Scoring (`Scoring@3.0`, `ACI@2.0`, `Triage@2.0`)** — `aid_v2_` / `fid_v2_` identity, 5-tier asset matching, `DecisionsRegistry`, 64 KB `SchemaDetector` (`--allow-large` up to 50 GiB), NVD/EPSS v5/KEV/Exploit-DB/GHSA/OSV enrichment, CISA BOD 26-04 SSVC triage, `DiffEngine`, Decision Defense Dossiers, `RunManifest` v2, and multi-arch OCI container (`ghcr.io/qt-ashley/vulnparse-pin`).
+- [done] **Canonical v2 Identity, Streaming Parsers & Dual-Track Scoring (`Scoring@3.0`, `ACI@2.0`, `Triage@2.0`)** — `aid_v2_` / `fid_v2_` identity, 5-tier asset matching, `DecisionsRegistry`, 64 KB `SchemaDetector` (`--allow-large` up to 50 GiB), NVD/EPSS v5/KEV/Exploit-DB/GHSA/OSV enrichment, CISA BOD 26-04 SSVC triage, `DiffEngine`, Decision Defense Dossiers, `RunManifest` v2, and multi-arch OCI container (`ghcr.io/nullegress/vulnparse-pin`).
 
 ---
 

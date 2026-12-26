@@ -3,7 +3,7 @@
 #
 # Use the repository-root `Dockerfile` (`docker build -t vulnparse-pin:2.2.0 .`) to
 # build directly from a git checkout, or pull the official attested multi-arch image:
-#   docker pull ghcr.io/qt-ashley/vulnparse-pin:2.2.0
+#   docker pull ghcr.io/nullegress/vulnparse-pin:2.2.0
 #
 # Use this standalone Dockerfile when building from PyPI or an offline wheelhouse archive
 # without cloning the full repository source tree. Every dependency and the VulnParse-Pin

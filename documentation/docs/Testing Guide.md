@@ -235,7 +235,7 @@ See [Benchmarks](Benchmarks.md) and [Performance Optimizations](Performance%20Op
 
 ## Related Docs
 
-- [Contributing](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/CONTRIBUTING.md)
+- [Contributing](https://github.com/NullEgress/VulnParse-Pin/blob/main/CONTRIBUTING.md)
 - [Usage](Usage.md)
 - [Benchmarks](Benchmarks.md)
 - [RunManifest Overview](RunManifest.md)

@@ -50,9 +50,9 @@ VulnParse-Pin does **not** perform static AST source-code call-graph reachabilit
 > [!NOTE]
 > Capabilities previously planned for `v2.2`—including **OpenVEX v0.2.0 & CycloneDX 1.5/1.6 VEX ingestion (`--vex`)**, **VulnCheck KEV++ & ENISA EUVD overlays**, **ServiceNow / Qualys Asset / CrowdStrike CMDB adapters** (`servicenow-json`, `qualys-asset-xml`, `qualys-asset-json`, `crowdstrike-hosts-json` + `scripts/pull_cmdb_snapshot.py`), **OCSF cloud ingestion (`2002`/`2003`)**, **zero-server `assets.d/` / `decisions.d/` GitOps overlays**, and **`RemediationHandoff@1.0` closed-loop verification**—shipped in **`v2.2.0`**.
 
-Per [ROADMAP.md](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/ROADMAP.md), the following capabilities remain planned for `v2.3` and beyond and are not part of `v2.2.0`:
+Per [ROADMAP.md](https://github.com/NullEgress/VulnParse-Pin/blob/main/ROADMAP.md), the following capabilities remain planned for `v2.3` and beyond and are not part of `v2.2.0`:
 
-- **`v2.3` — Cosign OCI signatures & pre-built air-gapped wheelhouse tarballs** (`release.yml` publishes attested multi-arch `ghcr.io/qt-ashley/vulnparse-pin` images; Cosign container signatures and bundled release wheelhouse archives remain planned for `v2.3`)
+- **`v2.3` — Cosign OCI signatures & pre-built air-gapped wheelhouse tarballs** (`release.yml` publishes attested multi-arch `ghcr.io/nullegress/vulnparse-pin` images; Cosign container signatures and bundled release wheelhouse archives remain planned for `v2.3`)
 - **`v2.3` — `vpp bundle` signed offline evidence/intel archives**
 - **`v2.3` — Federal GRC export profiles** (native eMASS and FedRAMP POA&M templates)
 - **`v2.3` — Multi-run SLA burn-down analytics, ticketing (Jira/ServiceNow), and SIEM/chat adapters** (Splunk HEC, OpenSearch, Slack, Teams, PagerDuty)

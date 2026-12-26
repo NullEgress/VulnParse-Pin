@@ -40,9 +40,9 @@ _MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 _IMG_SRC_RE = re.compile(r"<img\b[^>]*\bsrc=[\"']([^\"']+)[\"']", re.IGNORECASE)
 _HTML_HREF_RE = re.compile(r"<a\b[^>]*\bhref=[\"']([^\"']+)[\"']", re.IGNORECASE)
 
-_GITHUB_RAW_PREFIX = "https://raw.githubusercontent.com/QT-Ashley/VulnParse-Pin/main/"
-_GITHUB_BLOB_PREFIX = "https://github.com/QT-Ashley/VulnParse-Pin/blob/main/"
-_GITHUB_TREE_PREFIX = "https://github.com/QT-Ashley/VulnParse-Pin/tree/main/"
+_GITHUB_RAW_PREFIX = "https://raw.githubusercontent.com/NullEgress/VulnParse-Pin/main/"
+_GITHUB_BLOB_PREFIX = "https://github.com/NullEgress/VulnParse-Pin/blob/main/"
+_GITHUB_TREE_PREFIX = "https://github.com/NullEgress/VulnParse-Pin/tree/main/"
 
 
 def _collect_mkdocs_nav_paths(node: object) -> List[str]:

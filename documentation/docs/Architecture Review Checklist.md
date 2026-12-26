@@ -64,4 +64,4 @@ Architecture Review Checklist
 - [ADR Workflow](ADR%20Workflow.md)
 - [Deprecation and Versioning Policy](Deprecation%20and%20Versioning%20Policy.md)
 - [Security Features](Security%20Features.md)
-- [Contributing](https://github.com/QT-Ashley/VulnParse-Pin/blob/main/CONTRIBUTING.md)
+- [Contributing](https://github.com/NullEgress/VulnParse-Pin/blob/main/CONTRIBUTING.md)

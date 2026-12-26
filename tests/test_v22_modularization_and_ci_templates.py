@@ -1570,7 +1570,7 @@ def test_pillar3_r4_09_mcp_scan_and_diff_workspace_config_sqlite_pfh_and_assets(
 def test_pillar4_ci_templates_supply_chain_permissions_cache_and_pr_script_audit(tmp_path: Path) -> None:
     """R4-01..R4-05 & R4-12: Static and JS runtime security audit across all 4 examples/ci/*.yml templates."""
     expected_pip_pin = f"vulnparse-pin=={__version__}"
-    expected_ghcr_ref = f"ghcr.io/qt-ashley/vulnparse-pin:{__version__}"
+    expected_ghcr_ref = f"ghcr.io/nullegress/vulnparse-pin:{__version__}"
     node_bin = shutil.which("node")
 
     for fname in _ALL_CI_TEMPLATES:

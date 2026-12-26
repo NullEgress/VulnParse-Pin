@@ -556,7 +556,7 @@ jobs:
               if len(sdists) != 1:
                   raise SystemExit(f"Expected 1 sdist tarball in dist/, found {sdists}")
               sdist_sha = hashlib.sha256(sdists[0].read_bytes()).hexdigest()
-              sdist_url = f"https://github.com/QT-Ashley/VulnParse-Pin/releases/download/{release_tag}/{sdists[0].name}"
+              sdist_url = f"https://github.com/NullEgress/VulnParse-Pin/releases/download/{release_tag}/{sdists[0].name}"
               formula_out = work_root / "rendered-formula" / "vulnparse-pin.rb"
               subprocess.run(
                   [
