@@ -2313,3 +2313,110 @@ def test_loop3_lc_l2_07_logger_path_validation_blocks_ghost_dotdot_and_expands_t
     # EnrichmentMissLogger also expands ~ cleanly into $HOME
     mlog = EnrichmentMissLogger(log_file="~/miss_probe.json")
     assert Path(mlog.log_file) == fake_home / "miss_probe.json"
+
+
+def test_ci_mcp_host_path_redaction_in_metadata_delta_and_run_meta(tmp_path: Path) -> None:
+    """Ensure MCP vpp_diff_and_drift and vpp_run_overview redact host/venv paths from metadata_delta and run_meta."""
+    from vulnparse_pin.mcp.handlers.path_redaction import (
+        redact_mcp_host_path,
+        sanitize_mcp_diff_payload,
+        sanitize_mcp_run_meta,
+    )
+
+    assert (
+        redact_mcp_host_path(
+            "/tmp/ci-venv/lib/python3.13/site-packages/vulnparse_pin/resources/models/aci_v3_core.json"
+        )
+        == "aci_v3_core.json"
+    )
+    assert redact_mcp_host_path(r"C:\Users\alice\models\pre_kev_v1_core.json") == "pre_kev_v1_core.json"
+    assert redact_mcp_host_path("/") == "[redacted-path]"
+    assert redact_mcp_host_path("/tmp/foo/..") == "[redacted-path]"
+
+    redacted_diff = sanitize_mcp_diff_payload(
+        {
+            "metadata_delta": {
+                "base_intel_metadata": {},
+                "target_intel_metadata": {
+                    "aci_model_path": "/tmp/ci-venv/lib/python3.13/site-packages/vulnparse_pin/resources/models/aci_v3_core.json",
+                    "pre_kev_model_path": "/tmp/ci-venv/lib/python3.13/site-packages/vulnparse_pin/resources/models/pre_kev_v1_core.json",
+                    "ml_models": {
+                        "aci": {"model_id": "aci_v3_core", "path": "/tmp/ci-venv/models/aci_v3_core.json"},
+                        "pre_kev": {"model_id": "pre_kev_v1_core", "path": "/home/secret/pre_kev_v1_core.json"},
+                    },
+                },
+                "intel_changes": {
+                    "aci_model_path": {"base": None, "target": "/tmp/ci-venv/aci_v3_core.json"},
+                    "ml_models": {
+                        "base": None,
+                        "target": {"aci": {"path": "/tmp/ci-venv/aci_v3_core.json"}},
+                    },
+                },
+                "field_changes": {
+                    "input_files": {
+                        "base": ["/tmp/ci-venv/base_scan.nessus"],
+                        "target": ["/home/secret/target_scan.nessus"],
+                    }
+                },
+            }
+        }
+    )
+    diff_blob = json.dumps(redacted_diff)
+    assert "/tmp/" not in diff_blob
+    assert "/home/secret" not in diff_blob
+    assert redacted_diff["metadata_delta"]["target_intel_metadata"]["aci_model_path"] == "aci_v3_core.json"
+    assert redacted_diff["metadata_delta"]["intel_changes"]["aci_model_path"]["target"] == "aci_v3_core.json"
+    assert redacted_diff["metadata_delta"]["field_changes"]["input_files"] == {
+        "base": ["base_scan.nessus"],
+        "target": ["target_scan.nessus"],
+    }
+
+    redacted_run = sanitize_mcp_run_meta(
+        {
+            "run_id": "r1",
+            "intel_metadata": {"aci_model_path": "/tmp/ci-venv/aci_v3_core.json"},
+            "input_files": ["/tmp/ci-venv/in.nessus"],
+        }
+    )
+    assert redacted_run["intel_metadata"]["aci_model_path"] == "aci_v3_core.json"
+    assert redacted_run["input_files"] == ["in.nessus"]
+
+    # End-to-end MCP dispatcher check against live DuckDB containing /tmp/ci-venv model paths
+    ws = tmp_path / "mcp_redact_ws"
+    ws.mkdir(mode=0o700)
+    db_path, _ = _seed_minimal_handoff_workspace(ws)
+    venv_meta = json.dumps(
+        {
+            "aci_model_path": "/tmp/ci-venv/lib/python3.14/site-packages/vulnparse_pin/resources/models/aci_v3_core.json",
+            "pre_kev_model_path": "/tmp/ci-venv/lib/python3.14/site-packages/vulnparse_pin/resources/models/pre_kev_v1_core.json",
+            "ml_models": {
+                "aci": {
+                    "model_id": "aci_v3_core",
+                    "path": "/tmp/ci-venv/lib/python3.14/site-packages/vulnparse_pin/resources/models/aci_v3_core.json",
+                },
+                "pre_kev": {
+                    "model_id": "pre_kev_v1_core",
+                    "path": "/tmp/ci-venv/lib/python3.14/site-packages/vulnparse_pin/resources/models/pre_kev_v1_core.json",
+                },
+            },
+        }
+    )
+    with VppDatabase(db_path, read_only=False) as db:
+        db.execute(
+            "UPDATE runs SET intel_metadata_json = ?, input_files_json = ? WHERE run_id = ?",
+            [venv_meta, json.dumps(["/tmp/ci-venv/host_scan.nessus"]), "run-target-missing"],
+        )
+
+    disp = McpToolDispatcher(
+        McpServerConfig(db_path=db_path, workspace_root=ws, allow_write=False, portable=False)
+    )
+    for tool_name, tool_args in (
+        ("vpp_diff_and_drift", {"base_run_id": "run-base", "target_run_id": "run-target-missing"}),
+        ("vpp_run_overview", {"run_id": "run-target-missing"}),
+    ):
+        res = disp.call_tool(tool_name, tool_args)
+        assert res["isError"] is False, res
+        for blob in (json.dumps(res["structuredContent"]), json.dumps(res["content"])):
+            assert "/tmp/ci-venv" not in blob
+            assert "/tmp/" not in blob
+        assert "aci_v3_core.json" in json.dumps(res["structuredContent"])

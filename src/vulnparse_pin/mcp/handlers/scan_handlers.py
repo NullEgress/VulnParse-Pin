@@ -18,6 +18,7 @@ from vulnparse_pin.core.assets_context import AssetContextMatcher
 from vulnparse_pin.core.diff_engine import DiffEngine
 from vulnparse_pin.mcp.handlers import _tools_attr
 from vulnparse_pin.mcp.handlers.common import _ALLOWED_PROFILES, _tool_result
+from vulnparse_pin.mcp.handlers.path_redaction import sanitize_mcp_diff_payload
 from vulnparse_pin.storage.repositories import delete_run, ensure_run, get_run_summary_counts
 from vulnparse_pin.utils.prompt_sanitization import frame_untrusted_payload, sanitize_untrusted_text
 
@@ -216,7 +217,7 @@ class McpScanHandlersMixin:
                         persist=True,
                         db_path_hint=mcp_db_hint,
                     )
-                    diff_dict = diff_report.to_dict()
+                    diff_dict = sanitize_mcp_diff_payload(diff_report.to_dict())
                 summary = get_summary_fn(db, run_id)
             except VppError as exc:
                 try:

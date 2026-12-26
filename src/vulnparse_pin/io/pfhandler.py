@@ -320,13 +320,22 @@ class PermFileHandler:
 
         self._assert_not_forbidden_symlink(p, label, op="read")
 
-        if not p.exists():
-            raise FilePathError(f"{label.capitalize()} does not exists: {self.format_for_log(p)}")
+        stat_fn = os.lstat if self.forbid_symlinks_read else os.stat
+        try:
+            st = stat_fn(p)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EPERM):
+                raise FilePermissionError(
+                    f"{label.capitalize()} is not readable: {self.format_for_log(p)}"
+                ) from exc
+            raise FilePathError(
+                f"{label.capitalize()} does not exists: {self.format_for_log(p)}"
+            ) from exc
 
-        if self.forbid_symlinks_read and p.is_symlink():
+        if self.forbid_symlinks_read and stat.S_ISLNK(st.st_mode):
             raise FilePathError(f"{label.capitalize()} is a forbidden symlink: {self.format_for_log(p)}")
 
-        if not p.is_file():
+        if not stat.S_ISREG(st.st_mode):
             raise FilePathError(f"{label.capitalize()} is not a file: {self.format_for_log(p)}")
 
         if not os.access(p, os.R_OK):
@@ -354,13 +363,22 @@ class PermFileHandler:
 
         self._assert_not_forbidden_symlink(p, label, op="read")
 
-        if not p.exists():
-            raise FilePathError(f"{label.capitalize()} does not exist: {self.format_for_log(p)}")
+        stat_fn = os.lstat if self.forbid_symlinks_read else os.stat
+        try:
+            st = stat_fn(p)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EPERM):
+                raise FilePermissionError(
+                    f"{label.capitalize()} is not accessible: {self.format_for_log(p)}"
+                ) from exc
+            raise FilePathError(
+                f"{label.capitalize()} does not exist: {self.format_for_log(p)}"
+            ) from exc
 
-        if self.forbid_symlinks_read and p.is_symlink():
+        if self.forbid_symlinks_read and stat.S_ISLNK(st.st_mode):
             raise FilePathError(f"{label.capitalize()} is a forbidden symlink: {self.format_for_log(p)}")
 
-        if not p.is_dir():
+        if not stat.S_ISDIR(st.st_mode):
             raise FilePathError(f"{label.capitalize()} is not a directory: {self.format_for_log(p)}")
 
         if not os.access(p, os.R_OK | os.X_OK):

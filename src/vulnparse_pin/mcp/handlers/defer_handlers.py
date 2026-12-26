@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 import hmac
 import os
 from pathlib import Path
-import re
 import stat
 from typing import Any, Dict, List, Optional
 
@@ -32,6 +31,7 @@ from vulnparse_pin.mcp.handlers.common import (
     _ALLOWED_STATUSES, _OCC_SHA256_HEX_RE, _ExactTargetPermFileHandler, _build_silent_mcp_logger,
     _normalize_assumptions, _normalize_forensic_evidence_input, _parse_future_iso_expiry, _tool_result,
 )
+from vulnparse_pin.mcp.handlers.path_redaction import redact_mcp_host_path
 from vulnparse_pin.storage.db import _check_no_symlinks_or_loops
 from vulnparse_pin.utils.http_hardening import _redact_http_error_message, _redact_http_error_payload
 from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
@@ -39,12 +39,14 @@ from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
 
 def _safe_mcp_target_basename(path: Path, *, default: str = "decisions.yaml") -> str:
     """Return sanitized basename-only display label (strips both / and \\ directory prefixes)."""
-    raw = sanitize_terminal_text(str(path.name or ""), multiline=False).strip().rstrip("/\\")
-    parts = [seg for seg in re.split(r"[\\/]", raw) if seg] if raw else []
-    base = parts[-1].strip() if parts else ""
-    if not base or base in (".", "..") or re.fullmatch(r"[A-Za-z]:", base):
-        return default
-    return sanitize_terminal_text(base, max_chars=96, multiline=False).strip() or default
+    return str(
+        redact_mcp_host_path(
+            str(path.name or ""),
+            default=default,
+            max_chars=96,
+            fallback_on_empty=True,
+        )
+    )
 
 
 def _reject_hardlinked_regular_stat(st: os.stat_result, *, label: str, name: str) -> None:

@@ -14,6 +14,7 @@ from vulnparse_pin.mcp.handlers.common import (
     _resolve_run_id,
     _tool_result,
 )
+from vulnparse_pin.mcp.handlers.path_redaction import sanitize_mcp_run_meta
 from vulnparse_pin.mcp.handlers.simulation_utils import _invoke_simulate_remediation
 from vulnparse_pin.storage.repositories import (
     get_finding_detail,
@@ -57,7 +58,7 @@ class McpReadHandlersMixin:
         summary_out.setdefault("vulncheck_kev_findings", vc_kev_cnt)
         summary_out.setdefault("euvd_exploited_findings", euvd_exp_cnt)
 
-        run_meta_out = dict(run_meta)
+        run_meta_out = sanitize_mcp_run_meta(dict(run_meta))
         run_meta_out.setdefault("vex_sha256", vex_sha256)
 
         structured = {

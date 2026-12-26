@@ -30,6 +30,7 @@ from vulnparse_pin.mcp.handlers.diff_re_enrich import (
     load_offline_re_enrich_sources,
     reconcile_post_enrichment_snapshots,
 )
+from vulnparse_pin.mcp.handlers.path_redaction import sanitize_mcp_diff_payload
 from vulnparse_pin.storage.db import (
     VppDatabase,
     _validate_duckdb_paths,
@@ -366,7 +367,7 @@ class McpDiffHandlersMixin:
 
         eval_compat_fn = _tools_attr("_evaluate_fail_gate_compat", _evaluate_fail_gate_compat)
         gate_rc = eval_compat_fn(report, fail_on)
-        payload = report.to_dict()
+        payload = sanitize_mcp_diff_payload(report.to_dict())
         payload["fail_on"] = fail_on or "none"
         payload["gate_exit_code"] = gate_rc
         payload["gate_triggered"] = gate_rc != 0

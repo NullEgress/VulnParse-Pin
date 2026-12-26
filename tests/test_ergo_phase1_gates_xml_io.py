@@ -593,3 +593,40 @@ def test_file_validator_single_fd_fstat_toctou_and_root_cause_propagation(
     assert "\u202e" not in sanitized_err
     assert "```" not in sanitized_err
     assert str(ws_dir) not in sanitized_err
+
+
+def test_pfhandler_ensure_readable_single_stat_never_calls_os_path_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python 3.14+ pathlib.Path.exists() delegates to os.path.exists; PFH read checks must use single lstat/stat."""
+    from vulnparse_pin.io.pfhandler import FilePathError
+
+    ctx = _make_ctx(tmp_path)
+    sample_dir = tmp_path / "subdir"
+    sample_dir.mkdir()
+    sample_file = sample_dir / "scan.json"
+    sample_file.write_text('{"ok": true}\n', encoding="utf-8")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            os.path,
+            "exists",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("os.path.exists called")),
+        )
+        assert ctx.pfh.ensure_readable_dir(sample_dir) == sample_dir.resolve()
+        assert ctx.pfh.ensure_readable_file(sample_file) == sample_file.resolve()
+        with ctx.pfh.open_for_read(sample_file, mode="rb") as fh:
+            assert fh.read() == b'{"ok": true}\n'
+        with pytest.raises(FilePathError, match="does not exist"):
+            ctx.pfh.ensure_readable_file(tmp_path / "missing.json")
+        with pytest.raises(FilePathError, match="does not exist"):
+            ctx.pfh.ensure_readable_dir(tmp_path / "missing_dir")
+        with pytest.raises(FilePathError, match="not a file"):
+            ctx.pfh.ensure_readable_file(sample_dir)
+        with pytest.raises(FilePathError, match="not a directory"):
+            ctx.pfh.ensure_readable_dir(sample_file)
+        if os.name == "posix":
+            sym_file = tmp_path / "sym.json"
+            sym_file.symlink_to(sample_file)
+            with pytest.raises(FilePathError, match="symlink"):
+                ctx.pfh.ensure_readable_file(sym_file)
