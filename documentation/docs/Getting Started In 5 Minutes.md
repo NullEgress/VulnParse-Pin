@@ -1,6 +1,6 @@
 # Getting Started In 5 Minutes
 
-This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready Decision Defense Dossier, an Executive Client Roadmap, an interactive Remediation Simulator, a browser or terminal workbench, and a verified `RunManifest` in VulnParse-Pin **v2.2.1** (`Apache-2.0`).
+This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready Decision Defense Dossier, an Executive Client Roadmap, an interactive Remediation Simulator, a browser or terminal workbench, and a verified `RunManifest` in VulnParse-Pin **v2.2.1** (`Apache-2.0`). Prefer video walkthroughs? Watch the [3-minute Flagship Overview and 17-episode Tutorials Hub](https://vulnparse-pin.com/tutorials).
 
 > [!TIP]
 > **Pick Your 5-Minute Role Profile:** Want a tailored copy-paste workflow for your exact job function? Jump straight to:
@@ -89,8 +89,14 @@ Once `vpp.toml` is in place, `vpp scan`, `vpp gui`, `vpp export`, and `vpp diff`
 
 ```bash
 # Zero-flag Day-2 workflow inside an initialized workspace
-vpp scan scan.nessus trivy.sarif
-vpp gui
+vpp config show                                # Inspect active precedence (CLI > vpp.toml > default)
+vpp scan scan.nessus trivy.sarif               # 1. Ingest & deduplicate exports into .vpp.db
+vpp gui                                        # 2. Triage in browser (or: vpp ui over SSH)
+vpp export --format dossier-html               # 3. Export patch plan & proof (writes to reports/ via vpp.toml)
+vpp diff                                       # 4. Prove fixes closed on the next scan
+
+# Optional: launch the interactive TTY waiver wizard (non-TTY / CI fails fast with exit 2):
+vpp defer
 ```
 
 You can also pass scanner inputs (Nessus `.nessus`/`.xml`/`.csv`, OpenVAS `.xml`, Qualys `.xml`/`.csv`, SARIF 2.1.0 `.sarif`/`.json`, Nuclei `.jsonl`, or OCSF Security/Compliance Findings `.json`/`.jsonl`/`.gz`), Nmap context, inventory (`assets.yaml` or `assets.d/`), triage decisions (`decisions.yaml` or `decisions.d/`), offline VEX statements (`--vex`), and explicit outputs directly on the command line:

@@ -88,7 +88,7 @@ def test_f01_f02_f03_f04_f05_c01_workflows_and_dockerfile_hardening() -> None:
     assert "zstd" in pkg_repo_text, "release.yml publish-pkg-repos missing zstd package"
 
     # F-05 / F-06 / NEW-03: Zero CodeQL suppressions, tag-only workflow_dispatch ({}),
-    # immutable github.sha checkouts across all 8 checkout steps, and strict refs/tags/v* on all 9 downstream jobs.
+    # immutable github.sha checkouts across all 9 checkout steps, and strict refs/tags/v* on all 10 downstream jobs.
     for wf_name in ("release.yml", "ci.yml", "docs-pages.yml"):
         raw_wf = (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
         assert "codeql[" not in raw_wf.lower(), f"Forbidden CodeQL suppression comment in {wf_name}"
@@ -123,7 +123,7 @@ def test_f01_f02_f03_f04_f05_c01_workflows_and_dockerfile_hardening() -> None:
             run_block = step.get("run") or ""
             assert "${{ inputs." not in run_block, f"Unsafe inline inputs expression in {job_name}"
             assert "${{ steps." not in run_block, f"Unsafe inline steps expression in {job_name}"
-    assert checkout_count == 8, f"Expected 8 github.sha actions/checkout steps in release.yml, found {checkout_count}"
+    assert checkout_count == 9, f"Expected 9 github.sha actions/checkout steps in release.yml, found {checkout_count}"
 
     # F-04 / C-01: Dockerfile pins both FROM stages by multi-arch sha256 digest and fails closed on PIP_NO_INDEX
     dockerfile_lines = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()

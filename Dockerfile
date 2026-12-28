@@ -160,7 +160,8 @@ LABEL org.opencontainers.image.title="VulnParse-Pin" \
       org.opencontainers.image.source="https://github.com/NullEgress/VulnParse-Pin" \
       org.opencontainers.image.documentation="https://vulnparse-pin.com/docs" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.vendor="Quashawn Ashley"
+      org.opencontainers.image.vendor="Quashawn Ashley" \
+      io.modelcontextprotocol.server.name="io.github.NullEgress/vulnparse-pin"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

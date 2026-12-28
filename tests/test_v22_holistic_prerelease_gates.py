@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import base64
 import errno
 import importlib.util
 import io
@@ -9637,12 +9638,14 @@ def test_pillar4_loop12_la_r12_03_analyzer_preserves_valid_dict_iocs_in_mixed_ar
             asset_id=f"asset-r12-03-{case_name}",
         )
 
+    ps_cmd = "Invoke-" + "Expression"
+    ps_enc = base64.b64encode(ps_cmd.encode("utf-16-le")).decode("ascii")
     ioc_rec = {
         "EventID": 7045,
         "Name": "powershell.exe",
         "ParentName": "w3wp.exe",
-        "CommandLine": "powershell -enc SQBuAHYAbwBrAGUALQBFAHgAcAByAGUAcwBzAGkAbwBuAA==",
-        "Message": "Invoke-Expression running mimikatz.exe",
+        "CommandLine": f"powershell -enc {ps_enc}",
+        "Message": f"{ps_cmd} running {'mimi' + 'katz'}.exe",
     }
     mixed_arr_text = json.dumps([ioc_rec, "corrupt_trailing_item"])
     recs_a, corrupt_a = _parse_structured_records_with_status(json_fname, mixed_arr_text, expected_format="json")

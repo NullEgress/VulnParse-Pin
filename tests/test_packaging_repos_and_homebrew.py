@@ -1778,6 +1778,7 @@ def test_release_workflow_phase2_jobs_and_phase1_invariants() -> None:
         "publish-ghcr",
         "publish-pkg-repos",
         "publish-homebrew-tap",
+        "publish-mcp-registry",
     ):
         assert required_job in jobs, f"Missing required job {required_job} in release.yml"
 
@@ -1789,7 +1790,13 @@ def test_release_workflow_phase2_jobs_and_phase1_invariants() -> None:
                 assert _SHA_PIN_RE.match(uses), f"release.yml:{job_name} unpinned uses: {uses}"
 
     # All publish jobs gate strictly on finalize-release
-    for pub_job in ("publish-pypi", "publish-ghcr", "publish-pkg-repos", "publish-homebrew-tap"):
+    for pub_job in (
+        "publish-pypi",
+        "publish-ghcr",
+        "publish-pkg-repos",
+        "publish-homebrew-tap",
+        "publish-mcp-registry",
+    ):
         needs = jobs[pub_job]["needs"]
         needs_list = needs if isinstance(needs, list) else [needs]
         assert "finalize-release" in needs_list, f"{pub_job} must gate on finalize-release"
@@ -1814,7 +1821,7 @@ def test_release_workflow_phase2_jobs_and_phase1_invariants() -> None:
             if str(step.get("uses", "")).startswith("actions/checkout@"):
                 checkout_count += 1
                 assert step["with"]["ref"] == "${{ github.sha }}"
-    assert checkout_count == 8
+    assert checkout_count == 9
 
     # Zero inline ${{ inputs.* }} or ${{ steps.* }} inside any run: block
     for job_name, job in jobs.items():

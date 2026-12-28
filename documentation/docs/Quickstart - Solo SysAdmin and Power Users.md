@@ -6,8 +6,8 @@ Turn scattered Nessus, OpenVAS, Trivy, Nuclei, and Nmap exports into one short, 
 
 **What you'll have in 5 minutes:**
 
-- A single local `.vpp.db` workspace that deduplicates overlapping scanner findings.
-- A starter `assets.yaml` so public-facing hosts outrank isolated internal LAN/VLAN systems.
+- A single local `.vpp.db` workspace and `vpp.toml` config that deduplicates overlapping scanner findings without repeating path flags.
+- Starter `assets.d/` and `decisions.d/` folders so public-facing hosts outrank isolated internal LAN/VLAN systems.
 - A ranked patch shortlist (`patch_plan.md`) and interactive offline What-If simulator (`simulator.html`).
 - A browser workbench (`vpp gui`) to explore findings, record guarded exceptions, and verify next week's re-scan.
 
@@ -46,12 +46,11 @@ See [Installation](Installation.md) for Homebrew, signed APT/RPM packages, and D
 
 ## Minute 2 — Combine Local Scanner Reports & Bootstrap Your Asset Inventory
 
-Point `vpp scan` at whichever scanner exports you already have (Nessus, OpenVAS, Qualys, Trivy/Grype/Semgrep SARIF, Nuclei JSONL, or OCSF) plus an optional Nmap XML scan so open ports confirm network reachability:
+Point `vpp scan` at whichever scanner exports you already have (Nessus, OpenVAS, Qualys, Trivy/Grype/Semgrep SARIF, Nuclei JSONL, or OCSF) plus an optional Nmap XML scan so open ports confirm network reachability (`vpp.toml` already supplies `.vpp.db`, `assets.d/`, and `decisions.d/`):
 
 ```bash
 vpp scan homelab.nessus containers.trivy.sarif \
   --nmap lan_nmap.xml \
-  --db .vpp.db \
   --run-id week1 \
   --output-dossier out/dossier \
   --output-runmanifest out/runmanifest.json
@@ -59,13 +58,13 @@ vpp scan homelab.nessus containers.trivy.sarif \
 
 **Why this matters:** `vpp` merges duplicate alerts across scanners into one local `0o600` DuckDB file (`.vpp.db`), hydrates local threat-intelligence caches (CISA KEV, FIRST EPSS v5, NVD CVSS, Exploit-DB), and writes an offline HTML/Markdown Decision Defense Dossier (`out/dossier.html`) plus a tamper-evident `out/runmanifest.json`.
 
-Next, bootstrap a starter `assets.yaml` directly from the hosts your scanners just discovered:
+Next, bootstrap a reviewable asset rule fragment inside `assets.d/` directly from the hosts your scanners just discovered:
 
 ```bash
-vpp assets bootstrap --db .vpp.db --all-assets --output assets.yaml
+vpp assets bootstrap --all-assets --output assets.d/10-discovered.yaml
 ```
 
-Open `assets.yaml` and mark which hosts are `internet_facing: true` (for example, your reverse proxy or VPN box) versus internal-only (`internet_facing: false`), along with `criticality` (`critical`, `high`, `medium`, `low`). Future scans using `--assets assets.yaml` automatically weight exposed systems higher than isolated homelab VLANs.
+Open `assets.d/10-discovered.yaml` and mark which hosts are `internet_facing: true` (for example, your reverse proxy or VPN box) versus internal-only (`internet_facing: false`), along with `criticality` (`critical`, `high`, `medium`, `low`). Future scans automatically pick up `assets.d/` from `vpp.toml` and weight exposed systems higher than isolated homelab VLANs.
 
 ---
 
@@ -74,11 +73,11 @@ Open `assets.yaml` and mark which hosts are `internet_facing: true` (for example
 Instead of reading hundreds of CVE rows one by one, ask `vpp` for the smallest set of package upgrades or container rebuilds that clears your urgent risk:
 
 ```bash
-# Shortest action list to eliminate all CISA KEV findings
-vpp simulate --db .vpp.db --goal clear-kev --output-md out/patch_plan.md
+# Shortest action list to eliminate all CISA KEV findings (uses .vpp.db from vpp.toml)
+vpp simulate --goal clear-kev --output-md out/patch_plan.md
 
 # Or find the fewest actions to cut 80% of total risk and export an interactive offline HTML simulator
-vpp simulate --db .vpp.db --goal risk-pct --target-risk-pct 80 \
+vpp simulate --goal risk-pct --target-risk-pct 80 \
   --output-md out/top80_plan.md \
   --output-html out/simulator.html
 ```
@@ -86,18 +85,18 @@ vpp simulate --db .vpp.db --goal risk-pct --target-risk-pct 80 \
 Launch the localhost browser workbench to inspect the exact score breakdown (`score_trace`), test counterfactual patch checkboxes in **2. What-If Simulator**, and tag any unmatched hosts in **4. Assets & Shadow IT**:
 
 ```bash
-# Inside a vpp.toml workspace, you can skip repeating --db, --assets, and --decisions:
+# Inside your initialized vpp.toml workspace, no path flags are needed:
 vpp gui
 
 # Or pass explicit paths when outside an initialized workspace:
-vpp gui --db .vpp.db --assets assets.yaml
+vpp gui --db .vpp.db --assets assets.d/ --decisions decisions.d/
 ```
 
 > [!TIP]
 > Want to save Shadow-IT tags, record deferrals, or compile triage kits right from your browser instead of typing flags? Start the workbench with `--allow-write --workspace-root .`:
 >
 > ```bash
-> vpp gui --db .vpp.db --assets assets.yaml --decisions decisions.yaml --allow-write --workspace-root .
+> vpp gui --allow-write --workspace-root .
 > ```
 >
 > Tab **8. Forensic Triage** shows a live **Copy CLI** command for every triage workflow, while Tabs **3. Findings & Trace** and **4. Assets & Shadow IT** let you copy reviewable GitOps YAML fragments directly.
@@ -121,7 +120,7 @@ vpp defer \
   --expires 2027-03-01 \
   --in-kev false \
   --max-epss 0.10 \
-  --decisions decisions.yaml
+  --fragment-dir decisions.d/
 ```
 
 **Why this matters:** If that CVE is later added to CISA KEV or its EPSS exploitation probability crosses `0.10`, `vpp` automatically flags the exception as a **stale assumption** on your next scan so silent risks cannot stay hidden.
@@ -135,14 +134,10 @@ After applying your top patches next week, ingest the new exports into the same 
 ```bash
 vpp scan homelab_week2.nessus containers_week2.trivy.sarif \
   --nmap lan_nmap.xml \
-  --assets assets.yaml \
-  --decisions decisions.yaml \
-  --db .vpp.db \
   --run-id week2
 
 # Highlight newly introduced risks, closed items, and any invalidated exceptions
-vpp diff --db .vpp.db --base week1 --target week2 \
-  --decisions decisions.yaml \
+vpp diff --base week1 --target week2 \
   --fail-on stale-assumption \
   --output-md out/weekly_delta.md
 
@@ -158,8 +153,8 @@ vpp verify out/runmanifest.json
 
 VulnParse-Pin ships with practical defaults, and you can adjust them whenever your environment's priorities differ:
 
-- **Exposure & business criticality:** Tune `assets.yaml` so edge servers, identity hosts, and isolated lab VMs reflect real-world blast radius.
-- **Exception guardrails:** Adjust `--expires`, `--max-epss`, `--in-kev`, and `--internet-facing` thresholds in `decisions.yaml`.
+- **Exposure & business criticality:** Tune `assets.d/10-discovered.yaml` (or add more fragments under `assets.d/`) so edge servers, identity hosts, and isolated lab VMs reflect real-world blast radius.
+- **Exception guardrails:** Adjust `--expires`, `--max-epss`, `--in-kev`, and `--internet-facing` thresholds on fragments inside `decisions.d/`.
 - **Scoring & runtime tuning:** Customize `config.yaml`, `scoring.json`, and `--ml-mode` (`off`, `shadow`, or `active`)—see [Configs](Configs.md) and [Usage](Usage.md).
 
 > [!IMPORTANT]

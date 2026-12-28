@@ -572,10 +572,12 @@ def _check_gate1_version_manifests_and_tests(
             )
 
     server_json_path = repo_root / "server.json"
+    mcp_server_name: str = ""
     if not server_json_path.is_file():
         issues.append("Gate 1: missing server.json")
     else:
         server_meta = json.loads(server_json_path.read_text(encoding="utf-8"))
+        mcp_server_name = str(server_meta.get("name") or "").strip()
         if server_meta.get("version") != version:
             issues.append(f"Gate 1: server.json version={server_meta.get('version')!r} != {version!r}")
         for pkg_entry in server_meta.get("packages") or []:
@@ -601,6 +603,12 @@ def _check_gate1_version_manifests_and_tests(
         issues.append(f"Gate 1: Dockerfile missing ARG VPP_VERSION=\"{version}\"")
     if f'ARG VPP_PYPI_VERSION="{version}"' not in deploy_df:
         issues.append(f"Gate 1: examples/deploy/Dockerfile missing ARG VPP_PYPI_VERSION=\"{version}\"")
+    if mcp_server_name:
+        expected_mcp_label = f'io.modelcontextprotocol.server.name="{mcp_server_name}"'
+        if expected_mcp_label not in root_df:
+            issues.append(f"Gate 1: Dockerfile missing OCI label {expected_mcp_label}")
+        if expected_mcp_label not in deploy_df:
+            issues.append(f"Gate 1: examples/deploy/Dockerfile missing OCI label {expected_mcp_label}")
     if f"ghcr.io/nullegress/vulnparse-pin:{version}" not in compose_raw:
         issues.append(
             f"Gate 1: examples/deploy/docker-compose.yml missing ghcr.io/nullegress/vulnparse-pin:{version}"
