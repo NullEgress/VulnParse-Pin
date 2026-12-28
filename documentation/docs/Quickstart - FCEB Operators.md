@@ -9,16 +9,16 @@ Operationalize **CISA BOD 26-04** (`--profile bod-26-04`) inside restricted or a
 - Verified offline threat-intelligence caches with CISA KEV preserved as the strict statutory boundary.
 - A zero-egress `--profile bod-26-04` assessment isolating 3-day and 14-day risk tiers.
 - Ready-to-run host collection scripts (`.sh` / `.ps1`) and CISA 6-step vendor DFIR runbooks (`guides/PLAYBOOK_*.md`) for non-shell edge appliances (FortiOS, PAN-OS, Ivanti Connect Secure).
-- An HMAC-verified `TriageEvidenceManifest@1.0` bundle linked to `decisions.yaml` and enforced by `vpp diff --fail-on triage-unverified`.
+- An HMAC-verified `TriageEvidenceManifest@1.0` bundle linked to `decisions.d/` and enforced by `vpp diff --fail-on triage-unverified`.
 
 ---
 
 ## Minute 1 — Bootstrap an Offline BOD 26-04 Workspace & Verify Threat Intelligence
 
-Initialize your enclave workspace first so `vpp.toml` pins `profile = "bod-26-04"` and `offline = true` (along with `assets.d/`, `decisions.d/`, `output_dir = "reports"`, and `default_export_format = "dossier-html"`):
+Initialize your enclave workspace first so `vpp.toml` pins `db = "enclave.vpp.db"`, `profile = "bod-26-04"`, and `offline = true` (along with `assets.d/`, `decisions.d/`, `output_dir = "reports"`, and `default_export_format = "dossier-html"`):
 
 ```bash
-vpp init --non-interactive --persona fceb --offline
+vpp init --non-interactive --persona fceb --offline --db enclave.vpp.db
 ```
 
 *(Confirm effective defaults anytime with `vpp config show` and validate paths read-only with `vpp init --check`.)*
@@ -43,16 +43,11 @@ The status table displays **`Age`** (`<1h`, `<N>h`, `<N>d`, or `n/a`), **`Freshn
 
 ## Minute 2 — Run Zero-Egress BOD 26-04 Fleet Triage (`vpp scan`)
 
-Ingest your multi-scanner reports, confirmed Nmap perimeter exposure, and authoritative asset inventory with `--offline` and `--profile bod-26-04`:
+Ingest your multi-scanner reports and confirmed Nmap perimeter exposure (`vpp.toml` automatically supplies `enclave.vpp.db`, `assets.d/`, `decisions.d/`, `--offline`, and `--profile bod-26-04`):
 
 ```bash
-# Add --decisions decisions.yaml on future scans once waivers exist
 vpp scan nessus.nessus trivy.sarif nuclei.jsonl \
   --nmap dmz_nmap.xml \
-  --assets assets.yaml \
-  --offline \
-  --profile bod-26-04 \
-  --db enclave.vpp.db \
   --run-id fy27-w01 \
   --output-dossier out/dossier \
   --output-runmanifest out/runmanifest.json
@@ -68,7 +63,6 @@ Under BOD 26-04, patching or rebooting a 3-day exposed KEV system *before* triag
 
 ```bash
 vpp triage plan \
-  --db enclave.vpp.db \
   --run-id fy27-w01 \
   --output-dir out/triage-kit
 ```
@@ -83,7 +77,7 @@ This creates `out/triage-kit/` containing:
 > Prefer a guided visual workflow instead of memorizing subcommand flags? Open Tab **8. Forensic Triage** in the local browser workbench (`http://127.0.0.1:8787`, zero external calls):
 >
 > ```bash
-> vpp gui --db enclave.vpp.db --assets assets.yaml --decisions decisions.yaml --allow-write --workspace-root .
+> vpp gui --allow-write --workspace-root .
 > ```
 >
 > You can plan kits, inspect every `PLAYBOOK.md`, script, and collected log safely inside the browser, pack/verify evidence bundles, and copy the exact CLI command for audit logs.
@@ -125,30 +119,26 @@ If an emergency change freeze or operational constraint requires a documented sh
 
 ```bash
 vpp defer \
-  --db enclave.vpp.db \
+  --non-interactive \
   --run-id fy27-w01 \
   --asset "edge-gw-01" \
   --id CVE-2024-3400 \
   --status deferred \
   --owner "soc-ir-lead" \
   --rationale "Emergency change window pending; virtual patch active and pre-patch triage clean" \
-  --expires 2026-12-20 \
+  --expires 2027-01-15 \
   --triage-manifest out/evidence/triage_evidence_manifest.json \
   --triage-hmac-env VP_TRIAGE_HMAC_KEY \
-  --require-hmac \
-  --decisions decisions.yaml
+  --require-hmac
 ```
 
-Enforce continuous BOD 26-04 compliance across scans and verify your read-only evidence trail:
+Enforce continuous BOD 26-04 compliance across scans and verify your read-only evidence trail (`enclave.vpp.db`, `decisions.d/`, `--profile bod-26-04`, and `--offline` are inherited from `vpp.toml`):
 
 ```bash
 # Fail (exit 2) if any 3-day finding lacks a verified forensic triage run
 # (--re-enrich works on both single-run and multi-run workspaces and honors --profile/--offline)
-vpp diff --db enclave.vpp.db \
+vpp diff \
   --re-enrich \
-  --profile bod-26-04 \
-  --decisions decisions.yaml \
-  --offline \
   --fail-on triage-unverified
 
 # Read-only SHA-256 verification of the scan RunManifest
@@ -159,7 +149,7 @@ vpp verify out/runmanifest.json
 
 ## Customizing Playbooks & Important Assistive-Guide Disclaimer
 
-Out-of-the-box BOD 26-04 defaults and the `7` shipped `TriagePlaybook@1.0` YAML playbooks provide a practical baseline—tailor them to your enclave by customizing `assets.yaml`, `decisions.yaml`, `--collection-workspace`, `--strict-4factor`, and organization-specific `--playbook-dir` YAML playbooks (see [BOD 26-04 Forensic Triage Tutorial](BOD%2026-04%20Forensic%20Triage%20Tutorial.md)).
+Out-of-the-box BOD 26-04 defaults and the `7` shipped `TriagePlaybook@1.0` YAML playbooks provide a practical baseline—tailor them to your enclave by customizing `assets.d/`, `decisions.d/`, `--collection-workspace`, `--strict-4factor`, and organization-specific `--playbook-dir` YAML playbooks (see [BOD 26-04 Forensic Triage Tutorial](BOD%2026-04%20Forensic%20Triage%20Tutorial.md)).
 
 > [!WARNING]
 > **Assistive Guide Only — Not a Guarantee of Non-Compromise or Regulatory Compliance:**

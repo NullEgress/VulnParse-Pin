@@ -846,11 +846,11 @@ def test_pillar4_codeql_cache_poisoning_and_untrusted_checkout_invariants() -> N
     ecosystems = {entry["package-ecosystem"] for entry in dependabot["updates"]}
     assert {"github-actions", "pip", "docker"} <= ecosystems
 
-    # Verify release.yml specifically pins all 8 checkouts to github.sha and tag-gates all 9 downstream jobs
+    # Verify release.yml specifically pins all 9 checkouts to github.sha and tag-gates all 10 downstream jobs
     release = _load_workflow("release.yml")
     jobs = release["jobs"]
     downstream_jobs = [name for name in jobs if name != "validation-gate"]
-    assert len(downstream_jobs) == 9
+    assert len(downstream_jobs) == 10
     for job_name in downstream_jobs:
         cond = str(jobs[job_name].get("if") or "")
         assert cond.startswith("startsWith(github.ref, 'refs/tags/v')")
@@ -1126,7 +1126,7 @@ def test_pillar4_scorecard_pinned_dependencies_and_manifest_version_parity(tmp_p
                     assert with_cfg.get("persist-credentials") is False, (
                         f"{wf_name}:{job_name} actions/checkout missing persist-credentials: false"
                     )
-    assert total_checkouts == 17, f"Expected 17 actions/checkout steps across 6 workflows, found {total_checkouts}"
+    assert total_checkouts == 18, f"Expected 18 actions/checkout steps across 6 workflows, found {total_checkouts}"
 
     docs_raw = (WORKFLOWS_DIR / "docs-pages.yml").read_text(encoding="utf-8")
     assert docs_raw.endswith("\n"), "docs-pages.yml must end with a trailing newline"
@@ -1647,18 +1647,32 @@ def test_pillar4_release_rehearsal_and_drift_gate_contracts() -> None:
         "VPP_PYPI_SHA256",
         "PIP_NO_INDEX=1",
         "mkdocs build --strict",
+        "mcp-publisher",
+        "validate server.json",
+        "io.modelcontextprotocol.server.name",
     ):
         assert required_cmd in reh_all_runs, f"release-rehearsal.yml missing required rehearsal step: {required_cmd}"
 
     # 4. release.yml runs drift gate on validation-gate, downstream repo/formula rehearsal in finalize-release,
-    #    and offline examples/deploy/Dockerfile smoke test in publish-ghcr (exercised on both -rcN and stable tags)
+    #    offline examples/deploy/Dockerfile smoke test in publish-ghcr (exercised on both -rcN and stable tags),
+    #    and OIDC-authenticated Official MCP Registry publication in publish-mcp-registry (stable tags only)
     release = _load_workflow("release.yml")
     vg_runs = "\n".join(str(s.get("run") or "") for s in release["jobs"]["validation-gate"]["steps"])
     fin_runs = "\n".join(str(s.get("run") or "") for s in release["jobs"]["finalize-release"]["steps"])
     ghcr_runs = "\n".join(str(s.get("run") or "") for s in release["jobs"]["publish-ghcr"]["steps"])
+    mcp_pub_job = release["jobs"]["publish-mcp-registry"]
+    mcp_pub_runs = "\n".join(str(s.get("run") or "") for s in mcp_pub_job["steps"])
     assert "scripts/check_release_drift.py" in vg_runs
     assert "build_pkg_repos.py" in fin_runs and "--sign-rpms" in fin_runs and '"ruby", "-c"' in fin_runs
     assert "examples/deploy/Dockerfile" in ghcr_runs and "VPP_PYPI_SHA256" in ghcr_runs and "PIP_NO_INDEX=1" in ghcr_runs
+    assert "io.modelcontextprotocol.server.name" in ghcr_runs
+    assert mcp_pub_job.get("permissions") == {"contents": "read", "id-token": "write"}
+    assert "is_prerelease != 'true'" in str(mcp_pub_job.get("if") or "")
+    assert set(mcp_pub_job.get("needs") or []) >= {"validation-gate", "finalize-release", "publish-pypi", "publish-ghcr"}
+    assert "sha256sum -c -" in mcp_pub_runs
+    assert "validate server.json" in mcp_pub_runs
+    assert "login github-oidc" in mcp_pub_runs
+    assert "publish --skip-existing" in mcp_pub_runs
 
     # 4b. Formula template must travel with build_homebrew_bottle.py in release-requirements, and sdist lookup
     #     in shared dist/ directories must exclude Homebrew .bottle.tar.gz archives.

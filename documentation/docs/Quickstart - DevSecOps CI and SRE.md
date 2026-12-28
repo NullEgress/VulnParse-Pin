@@ -34,14 +34,11 @@ Place service exposure rules (such as ingress/internet-facing status, criticalit
 
 ## Minute 2 — Ingest SARIF & Cloud OCSF With Fail-Closed VEX Governance
 
-Fuse container/IaC scans (Trivy, Grype), SAST (Semgrep, OpenGrep, CodeQL), and compressed cloud security feeds (AWS Security Hub, Google SCC, Azure Defender OCSF `2002`/`2003`) in one offline pass—applying OpenVEX or CycloneDX VEX documents safely:
+Fuse container/IaC scans (Trivy, Grype), SAST (Semgrep, OpenGrep, CodeQL), and compressed cloud security feeds (AWS Security Hub, Google SCC, Azure Defender OCSF `2002`/`2003`) in one offline pass—applying OpenVEX or CycloneDX VEX documents safely (with `.vpp.db`, `assets.d/`, and `decisions.d/` inherited automatically from `vpp.toml`):
 
 ```bash
 vpp scan trivy.sarif semgrep.sarif cloud_findings.ocsf.jsonl.gz \
-  --assets assets.d/ \
-  --decisions decisions.d/ \
   --vex app.openvex.json \
-  --db .vpp.db \
   --run-id main-baseline \
   --output-dossier out/dossier
 ```
@@ -58,7 +55,7 @@ vpp scan trivy.sarif semgrep.sarif cloud_findings.ocsf.jsonl.gz \
 Package the exact minimum set of upgrades or container rebuilds into a cryptographically sealed `RemediationHandoff@1.0` bundle for your engineering team or coding agent:
 
 ```bash
-vpp export --db .vpp.db \
+vpp export \
   --run-id main-baseline \
   --format agent-pr-bundle \
   --goal clear-kev \
@@ -70,12 +67,11 @@ This writes `PR_BRIEF.md`, `CHECKLIST.md`, `handoff.json`, and `SHA256SUMS` insi
 **Optional — Connect an IDE or AI Coding Agent via `vpp mcp`:**
 
 ```bash
-# Read-only by default (safe policy-and-proof rail for IDE assistants)
-vpp mcp --db .vpp.db --transport stdio
+# Read-only by default (inherits .vpp.db, assets.d/, decisions.d/ from vpp.toml)
+vpp mcp --transport stdio
 
 # Optional least-privilege write mode scoped strictly to handoffs inside the repo
-vpp mcp --db .vpp.db --allow-write --mcp-scopes read,handoff \
-  --decisions decisions.d/ --workspace-root .
+vpp mcp --allow-write --mcp-scopes read,handoff --workspace-root .
 ```
 
 ---
@@ -86,16 +82,12 @@ After a developer or coding agent opens a fix PR and CI scans the PR branch into
 
 ```bash
 vpp scan trivy_pr.sarif semgrep_pr.sarif \
-  --assets assets.d/ \
-  --decisions decisions.d/ \
   --vex app.openvex.json \
-  --db .vpp.db \
   --run-id pr-head
 
-vpp diff --db .vpp.db \
+vpp diff \
   --base main-baseline \
   --target pr-head \
-  --decisions decisions.d/ \
   --verify-handoff out/handoff/handoff.json \
   --fail-on handoff-unverified \
   --output-pr-comment out/pr_comment.md

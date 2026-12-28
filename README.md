@@ -13,7 +13,7 @@
 
 <p align="center"><strong>Turn 100,000 noisy Trivy, OpenVAS, Nuclei, and Nessus alerts into a defensible 20-item patch list—offline, in seconds.</strong></p>
 
-<p align="center"><a href="https://vulnparse-pin.com">Website</a> • <a href="https://vulnparse-pin.com/docs">Documentation</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Overview.md">Overview</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Input_Scan_Schemas.md">Input Scan Schemas</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Getting%20Started%20In%205%20Minutes.md">Getting Started</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/CHANGELOG.md">Changelog</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Licensing.md">Licensing</a> • <a href="https://github.com/sponsors/QT-Ashley">Sponsor</a></p>
+<p align="center"><a href="https://vulnparse-pin.com">Website</a> • <a href="https://vulnparse-pin.com/docs">Documentation</a> • <a href="https://vulnparse-pin.com/tutorials">Tutorials</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Overview.md">Overview</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Input_Scan_Schemas.md">Input Scan Schemas</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Getting%20Started%20In%205%20Minutes.md">Getting Started</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/CHANGELOG.md">Changelog</a> • <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Licensing.md">Licensing</a> • <a href="https://github.com/sponsors/QT-Ashley">Sponsor</a></p>
 
 ![Static Badge](https://img.shields.io/badge/VulnParsePin-vpp-D91E2A?style=plastic&logo=github) ![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg) ![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg) ![Release Version](https://img.shields.io/github/v/tag/NullEgress/VulnParse-Pin) ![Last Commit](https://img.shields.io/github/last-commit/NullEgress/VulnParse-Pin) ![Issues](https://img.shields.io/github/issues/NullEgress/VulnParse-Pin) [![PyPI Downloads](https://static.pepy.tech/personalized-badge/vulnparse-pin?period=total&units=INTERNATIONAL_SYSTEM&left_color=BRIGHTGREEN&right_color=BRIGHTGREEN&left_text=PyPi+downloads)](https://pepy.tech/projects/vulnparse-pin) [![CodeQL](https://github.com/NullEgress/VulnParse-Pin/actions/workflows/codeql.yml/badge.svg)](https://github.com/NullEgress/VulnParse-Pin/actions/workflows/codeql.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/NullEgress/VulnParse-Pin/badge)](https://scorecard.dev/viewer/?uri=github.com/NullEgress/VulnParse-Pin) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17524/badge)](https://www.bestpractices.dev/projects/17524) [![vpp-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/NullEgress/VulnParse-Pin/badges/score.svg)](https://glama.ai/mcp/servers/NullEgress/VulnParse-Pin)
 
@@ -25,6 +25,8 @@
   <img src="https://raw.githubusercontent.com/NullEgress/VulnParse-Pin/main/documentation/img/vpp-demo.gif" alt="VulnParse-Pin v2.2.1 offline MCP agent, closed-loop handoff, and browser GUI workbench demo" width="900"><br>
   <em>Offline MCP agent, closed-loop handoff, and 8-tab browser workbench demo — <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/demo/vpp-demo.tape">view VHS recording script</a>.</em>
 </p>
+
+<p align="center">▶ Watch the <a href="https://vulnparse-pin.com/tutorials">3-minute Flagship Overview (1080p) and 17-episode Tutorials Hub</a>.</p>
 
 ---
 
@@ -47,13 +49,14 @@ Runs 100% offline against bundled Nessus, Trivy, Nuclei, Semgrep, and Nmap sampl
 Start with zero config, or run `vpp init` once to save safe workspace defaults in `vpp.toml` (with `assets.d/` and `decisions.d/` starter overlays) so daily commands need fewer flags. VulnParse-Pin auto-detects scanner formats into a local `.vpp.db` workspace with shipped CISA KEV, FIRST EPSS, and SSVC defaults.
 
 ```bash
-vpp init                                                      # Optional: save workspace defaults to vpp.toml
-vpp config show                                               # Check active values (CLI > vpp.toml > default)
-vpp scan trivy.sarif nessus.nessus openvas.xml                # 1. Ingest & deduplicate exports
-vpp gui                                                       # 2. Triage in browser (or: vpp ui over SSH)
-vpp export --format dossier-html --output out/dossier.html    # 3. Export patch plan & proof (defaults from vpp.toml)
-vpp defer                                                     # 4. Interactive deferral wizard (CI fails fast with exit 2)
-vpp diff                                                      #    Prove fixes closed on next scan
+vpp init                                              # Optional: save workspace defaults to vpp.toml
+vpp config show                                       # Inspect active precedence (CLI > vpp.toml > default)
+vpp scan trivy.sarif nessus.nessus openvas.xml        # 1. Ingest & deduplicate exports into .vpp.db
+vpp gui                                               # 2. Triage in browser (or: vpp ui over SSH)
+vpp export --format dossier-html                      # 3. Export patch plan & proof (uses vpp.toml paths)
+vpp diff                                              # 4. Prove fixes closed on the next scan
+# Optional: launch the interactive TTY waiver wizard (non-TTY / CI fails fast with exit 2):
+vpp defer
 ```
 
 Pass `--config <path>` to pick a specific `vpp.toml`, or `--no-config` to bypass workspace discovery on any command.
@@ -85,43 +88,44 @@ Supports SARIF 2.1.0 (Trivy, Grype, Semgrep, OpenGrep, CodeQL, Snyk, Syft), Ness
 
 **1. Solo SysAdmin / Power Users**
 ```bash
+vpp init --non-interactive --persona sysadmin
 vpp scan homelab.nessus containers.trivy.sarif --nmap lan_nmap.xml \
-  --db .vpp.db --run-id week1 --output-dossier out/dossier --output-runmanifest out/runmanifest.json
-vpp assets bootstrap --db .vpp.db --all-assets --output assets.yaml
-vpp simulate --db .vpp.db --goal clear-kev --output-md out/patch_plan.md
-vpp gui --db .vpp.db --assets assets.yaml
+  --run-id week1 --output-dossier out/dossier --output-runmanifest out/runmanifest.json
+vpp assets bootstrap --all-assets --output assets.d/10-discovered.yaml
+vpp simulate --goal clear-kev --output-md out/patch_plan.md
+vpp gui
 ```
 
 **2. MSP / Pentester**
 ```bash
-vpp assets compile client_inventory.json --source auto --output assets.yaml
+vpp init --non-interactive --persona msp --db client_acme.vpp.db
+vpp assets compile client_inventory.json --source auto --output assets.d/10-inventory.yaml
 vpp scan external.nessus webapp.nuclei.jsonl containers.trivy.sarif --nmap external_nmap.xml \
-  --assets assets.yaml --db client_acme.vpp.db --run-id initial --output-runmanifest out/runmanifest.json
-vpp assets audit --db client_acme.vpp.db --assets assets.yaml --fail-on shadow --output-md out/shadow_it_audit.md
-vpp simulate --db client_acme.vpp.db --goal risk-pct --target-risk-pct 80 --output-html out/remediation_simulator.html
-vpp export --db client_acme.vpp.db --format roadmap-html --output out/executive_roadmap.html
+  --run-id initial --output-runmanifest out/runmanifest.json
+vpp assets audit --fail-on shadow --output-md out/shadow_it_audit.md
+vpp simulate --goal risk-pct --target-risk-pct 80 --output-html out/remediation_simulator.html
+vpp export --format roadmap-html                      # Writes reports/roadmap_<run_id>.html via vpp.toml
 ```
 
 **3. DevSecOps / CI / SRE**
 ```bash
+vpp init --non-interactive --persona devsecops
 vpp scan trivy.sarif semgrep.sarif cloud_findings.ocsf.jsonl.gz \
-  --assets assets.d/ --decisions decisions.d/ --vex app.openvex.json \
-  --db .vpp.db --run-id main-baseline --output-dossier out/dossier
-vpp export --db .vpp.db --run-id main-baseline --format agent-pr-bundle --goal clear-kev --output out/handoff
+  --vex app.openvex.json --run-id main-baseline --output-dossier out/dossier
+vpp export --run-id main-baseline --format agent-pr-bundle --goal clear-kev --output out/handoff
 # After scanning the fix PR into --run-id pr-head, verify closure in CI (exit 2 if unresolved) or connect an IDE agent over MCP:
-vpp scan trivy_pr.sarif semgrep_pr.sarif --assets assets.d/ --decisions decisions.d/ --vex app.openvex.json \
-  --db .vpp.db --run-id pr-head
-vpp diff --db .vpp.db --base main-baseline --target pr-head --decisions decisions.d/ \
+vpp scan trivy_pr.sarif semgrep_pr.sarif --vex app.openvex.json --run-id pr-head
+vpp diff --base main-baseline --target pr-head \
   --verify-handoff out/handoff/handoff.json --fail-on handoff-unverified --output-pr-comment out/pr_comment.md
-vpp mcp --db .vpp.db --transport stdio
+vpp mcp --transport stdio
 ```
 
 **4. FCEB Operators (BOD 26-04)**
 ```bash
+vpp init --non-interactive --persona fceb --offline --db enclave.vpp.db
 vpp scan nessus.nessus trivy.sarif nuclei.jsonl --nmap dmz_nmap.xml \
-  --assets assets.yaml --offline --profile bod-26-04 \
-  --db enclave.vpp.db --run-id fy27-w01 --output-dossier out/dossier --output-runmanifest out/runmanifest.json
-vpp triage plan --db enclave.vpp.db --run-id fy27-w01 --output-dir out/triage-kit
+  --run-id fy27-w01 --output-dossier out/dossier --output-runmanifest out/runmanifest.json
+vpp triage plan --run-id fy27-w01 --output-dir out/triage-kit
 # Collect pre-patch artifacts on target host / edge appliance, then HMAC-seal and verify:
 export VP_TRIAGE_HMAC_KEY="$(openssl rand -hex 32)"
 vpp triage pack --plan out/triage-kit/triage_plan.json --artifacts-dir collected_artifacts/ \
