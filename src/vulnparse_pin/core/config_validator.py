@@ -12,12 +12,18 @@ import math
 import os
 import socket
 from typing import Any, Dict, List, TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from jsonschema import validators
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 
 from vulnparse_pin.core.config_source import RawConfigPayloads
+from vulnparse_pin.utils.http_egress import (
+    BLOCKED_EXACT_HOSTS as _BLOCKED_WEBHOOK_EXACT_HOSTS,
+    BLOCKED_HOST_SUFFIXES as _BLOCKED_WEBHOOK_HOST_SUFFIXES,
+    is_disallowed_egress_ip as _is_disallowed_egress_ip,
+    resolve_and_validate_egress_ips as _resolve_and_validate_egress_ips,
+    validate_https_egress_url as _validate_https_egress_url,
+)
 
 if TYPE_CHECKING:
     from vulnparse_pin.core.classes.dataclass import RunContext
@@ -572,54 +578,13 @@ class ConfigValidator:
                     raise RuntimeError(f"ML config {key} must be a non-empty valid path without NUL bytes.")
 
 
-_BLOCKED_WEBHOOK_HOST_SUFFIXES = (".local", ".localhost")
-_BLOCKED_WEBHOOK_EXACT_HOSTS = frozenset(
-    {
-        "localhost",
-        "metadata.google.internal",
-        "metadata.goog",
-        "metadata.aws.internal",
-        "instance-data.ec2.internal",
-        "metadata.azure.internal",
-        "metadata.internal",
-    }
-)
-
-
-_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
-_NAT64_NETWORK = ipaddress.ip_network("64:ff9b::/96")
-_NAT64_LOCAL_NETWORK = ipaddress.ip_network("64:ff9b:1::/48")
-
-
 def _allow_private_webhooks() -> bool:
     return os.getenv("VP_WEBHOOK_ALLOW_PRIVATE", "").strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
 def is_disallowed_webhook_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True if IP is loopback, private, link-local, CGNAT, NAT64, 6to4/Teredo-private, or non-global."""
-    if (
-        ip_obj.is_loopback
-        or ip_obj.is_private
-        or ip_obj.is_link_local
-        or ip_obj.is_unspecified
-        or ip_obj.is_reserved
-        or ip_obj.is_multicast
-        or not ip_obj.is_global
-    ):
-        return True
-    if isinstance(ip_obj, ipaddress.IPv4Address):
-        return ip_obj in _CGNAT_NETWORK
-    if ip_obj.ipv4_mapped is not None and is_disallowed_webhook_ip(ip_obj.ipv4_mapped):
-        return True
-    if ip_obj.sixtofour is not None and is_disallowed_webhook_ip(ip_obj.sixtofour):
-        return True
-    if ip_obj.teredo is not None:
-        for t_ip in ip_obj.teredo:
-            if is_disallowed_webhook_ip(t_ip):
-                return True
-    if ip_obj in _NAT64_NETWORK or ip_obj in _NAT64_LOCAL_NETWORK:
-        return True
-    return False
+    return _is_disallowed_egress_ip(ip_obj, allow_private_rfc1918=False)
 
 
 _is_disallowed_ip = is_disallowed_webhook_ip
@@ -627,75 +592,31 @@ _is_disallowed_ip = is_disallowed_webhook_ip
 
 def validate_webhook_https_url(value: str) -> str:
     """Validate that a webhook URL uses HTTPS, has no embedded creds, and avoids SSRF host targets."""
-    url = str(value or "").strip()
-    parts = urlsplit(url)
-    if parts.scheme.lower() != "https":
-        raise ValueError("Webhook endpoint must use https.")
-    if not parts.netloc:
-        raise ValueError("Webhook endpoint must include a host.")
-    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-        raise ValueError("Webhook endpoint must not embed credentials.")
-    host = (parts.hostname or "").strip().rstrip(".").lower()
-    if not host:
-        raise ValueError("Webhook endpoint must include a host.")
-    if not _allow_private_webhooks():
-        if host in _BLOCKED_WEBHOOK_EXACT_HOSTS or host.endswith(_BLOCKED_WEBHOOK_HOST_SUFFIXES):
-            raise ValueError(f"Webhook endpoint host '{host}' is a disallowed local/internal hostname.")
-        bare_host = host.split("%", 1)[0]
-        try:
-            ip_obj = ipaddress.ip_address(bare_host)
-        except ValueError:
-            ip_obj = None
-            try:
-                ip_obj = ipaddress.IPv4Address(socket.inet_aton(bare_host))
-            except OSError:
-                ip_obj = None
-        if ip_obj is not None and is_disallowed_webhook_ip(ip_obj):
-            raise ValueError(f"Webhook endpoint IP '{ip_obj}' is not a routable public address.")
-    return url
+    clean_url, _host, _port = _validate_https_egress_url(
+        value,
+        label="Webhook endpoint",
+        allow_private_rfc1918=False,
+        allow_any_private_legacy=_allow_private_webhooks(),
+    )
+    return clean_url
 
 
 def validate_webhook_resolved_dns(url: str, *, fail_on_dns_error: bool = True) -> List[str]:
     """Resolve webhook hostname once and reject loopback, private, link-local, or non-routable IPs."""
-    if _allow_private_webhooks():
+    allow_legacy = _allow_private_webhooks()
+    if allow_legacy:
         return []
-    parts = urlsplit(str(url or "").strip())
-    host = (parts.hostname or "").strip().rstrip(".").lower()
-    if not host:
-        raise ValueError("Webhook endpoint must include a host.")
-    bare_host = host.split("%", 1)[0]
-    for parser in (ipaddress.ip_address, lambda h: ipaddress.IPv4Address(socket.inet_aton(h))):
-        try:
-            ip_lit = parser(bare_host)
-        except (ValueError, OSError):
-            ip_lit = None
-        if ip_lit is not None:
-            if is_disallowed_webhook_ip(ip_lit):
-                raise ValueError(f"Webhook endpoint IP '{ip_lit}' is not a routable public address.")
-            return [ip_lit.compressed]
-
-    port = parts.port or 443
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
-        if fail_on_dns_error:
-            raise RuntimeError(f"Webhook DNS resolution failed for '{host}': {exc}") from exc
-        return []
-
-    validated_ips: List[str] = []
-    for info in infos:
-        sockaddr = info[4] if len(info) > 4 else None
-        if not sockaddr:
-            continue
-        raw_ip = str(sockaddr[0]).split("%", 1)[0]
-        try:
-            ip_obj = ipaddress.ip_address(raw_ip)
-        except ValueError:
-            continue
-        if is_disallowed_webhook_ip(ip_obj):
-            raise ValueError(f"Webhook endpoint host '{host}' resolved to non-routable IP '{ip_obj}'.")
-        validated_ips.append(ip_obj.compressed)
-
-    if not validated_ips and fail_on_dns_error:
-        raise RuntimeError(f"Webhook DNS resolution returned no usable addresses for '{host}'.")
-    return validated_ips
+    _clean_url, host, port = _validate_https_egress_url(
+        url,
+        label="Webhook endpoint",
+        allow_private_rfc1918=False,
+        allow_any_private_legacy=False,
+    )
+    return _resolve_and_validate_egress_ips(
+        host,
+        port,
+        label="Webhook endpoint",
+        allow_private_rfc1918=False,
+        allow_any_private_legacy=False,
+        fail_on_dns_error=fail_on_dns_error,
+    )

@@ -50,13 +50,13 @@ Unknown top-level keys or tables fail closed with `VPP_CONFIG_UNKNOWN_KEY`.
 | Key | Type / Allowed Values | Applied To / Behavior |
 | --- | --- | --- |
 | `version` | Integer `1` (strict; booleans rejected) | Schema version (defaults to `1` if omitted) |
-| `db` | Relative file path | `scan`, `diff`, `export`, `ui`, `gui`, `ml`, `mcp`, `assets`, `simulate`, `triage plan`; conditional on `triage pack` (only when `--plan` is a `trg_v1_<16hex>` ID and DB exists) and `defer` (skipped for fragment exports or missing DB) |
-| `assets` | Relative file or `assets.d/` path | `scan`, `diff`, `ui`, `gui`, `export`, `mcp`, `assets` |
+| `db` | Relative file path | `scan`, `diff`, `export`, `ui`, `gui`, `ml`, `mcp`, `assets`, `simulate`, `jira` (upcoming `v2.3`), `triage plan`; conditional on `triage pack` (only when `--plan` is a `trg_v1_<16hex>` ID and DB exists) and `defer` (skipped for fragment exports or missing DB) |
+| `assets` | Relative file or `assets.d/` path | `scan`, `diff`, `ui`, `gui`, `export`, `mcp`, `assets`, `jira` (upcoming `v2.3`) |
 | `decisions` | Relative file or `decisions.d/` path | `scan`, `diff`, `ui`, `gui`, `export`, `mcp`; `defer` (skipped when `--output-fragment` or `--fragment-dir` is set) |
 | `vex` | Relative path list (up to `MAX_VEX_ENTRIES = 64`) | `scan` |
 | `profile` | `"default"` \| `"bod-26-04"` | `scan`, `diff` |
 | `ml_mode` | `"off"` \| `"shadow"` \| `"active"` | `scan`, `triage plan` |
-| `offline` | Boolean (`true` \| `false`) | `scan`, `diff`, `export`, `intel` (overridden by `--offline` / `--no-offline`) |
+| `offline` | Boolean (`true` \| `false`) | `scan`, `diff`, `export`, `intel`, `gui`, `jira` (upcoming `v2.3`; overridden by `--offline` / `--no-offline`) |
 | `intel_cache_dir` | Relative directory path | Cache directory override forwarded to `AppPaths.resolve()` when supported (e.g., `intel status`) |
 | `output_dir` | Relative directory path | `ui` default export dir; `export` writes `<output_dir>/<canonical_filename>` when `-o` is omitted (`-o -` forces stdout for text/HTML/JSON-text formats); `triage plan` nests `<output_dir>/vpp_triage_plan_<safe_run_id>` and `triage pack` nests `<output_dir>/vpp_triage_evidence_<safe_triage_id>` when `--output-dir` is omitted |
 | `default_export_format` | One of 11 `vpp export --format` choices | `export` when `--format` is omitted |
@@ -64,7 +64,7 @@ Unknown top-level keys or tables fail closed with `VPP_CONFIG_UNKNOWN_KEY`.
 
 ### Rejected Privileged Keys (`VPP_CONFIG_PRIVILEGED_KEY`)
 
-`_scan_forbidden_keys_recursive()` rejects privileged or safety-relaxing keys anywhere in `vpp.toml` (top-level or nested tables): `allow_write`, `mcp_scopes`, `allow_large`, `trusted_proxy_cidrs`, `host`, `gui_host`, `mcp_host`, `bind_host`, `allowed_hosts`, `allowed_host`, `auth_token`, `auth_token_env`, `vulncheck_token_env`, `bearer_token`, `api_key`, `webhook_url`, `webhook_endpoint`, `webhook_secret`, `webhook_signing_key`, `webhook_hmac_key`, `handoff_hmac_env`, `triage_hmac_env`, `require_hmac`, `no_csv_sanitize`, `confirm_unsafe_csv`, `allow_symlinks_read`, `forbid_symlinks_read`, `forbid_symlinks_write`, `enforce_root_read`, `enforce_root_write`, `file_mode`, `dir_mode`, `portable`, `allow_degraded_input`, `allow_regen`, `vex_override`, `skip_vex_conflict`, `disable_vex_override`, `parser_override`, `disable_xxe`, `allow_dtd`, and `allow_entities`. Pass these explicitly via CLI flags or environment variables.
+`_scan_forbidden_keys_recursive()` rejects privileged or safety-relaxing keys anywhere in `vpp.toml` (top-level or nested tables): `allow_write`, `mcp_scopes`, `allow_large`, `trusted_proxy_cidrs`, `host`, `gui_host`, `mcp_host`, `bind_host`, `allowed_hosts`, `allowed_host`, `auth_token`, `auth_token_env`, `vulncheck_token_env`, `bearer_token`, `api_key`, `webhook_url`, `webhook_endpoint`, `webhook_secret`, `webhook_signing_key`, `webhook_hmac_key`, `handoff_hmac_env`, `triage_hmac_env`, `require_hmac`, `no_csv_sanitize`, `confirm_unsafe_csv`, `allow_symlinks_read`, `forbid_symlinks_read`, `forbid_symlinks_write`, `enforce_root_read`, `enforce_root_write`, `file_mode`, `dir_mode`, `portable`, `allow_degraded_input`, `allow_regen`, `vex_override`, `skip_vex_conflict`, `disable_vex_override`, `parser_override`, `disable_xxe`, `allow_dtd`, `allow_entities`, plus `jira`, any `jira_*` key (including `jira_url`, `jira_base_url`, `jira_endpoint`, `jira_email`, `jira_email_env`, `jira_token`, `jira_token_env`, `jira_api_token`, `jira_api_token_env`, `jira_pat`, `jira_pat_env`, `jira_password`, `jira_secret`, `jira_auth_mode`, `jira_allow_private`, `jira_max_create`, `jira_ca_bundle`), and any `allow_private*` key (`allow_private_jira`, `webhook_allow_private`, `allow_private`). Pass these explicitly via CLI flags, `vpp jira init`, or environment variables.
 
 ### Hardening & Validation Guards
 
@@ -156,11 +156,12 @@ Controls `TopN@2.0` / `TopNPass` (`decay` starting at `1.0`, non-increasing in `
 
 ## `assets.yaml` & `assets.d/` Reference (`assets.schema.json`)
 
-Passed via `vpp scan --assets <PATH>`, `vpp diff --assets <PATH>`, `vpp export --assets <PATH>`, `vpp ui --assets <PATH>`, `vpp assets audit --assets <PATH>`, `vpp gui --assets <PATH>`, or `vpp mcp --assets <PATH>` (and generated or maintained with `vpp assets compile|audit|bootstrap`). `<PATH>` can be either a single `assets.yaml` file or an `assets.d/` overlay directory:
+Passed via `vpp scan --assets <PATH>`, `vpp diff --assets <PATH>`, `vpp export --assets <PATH>`, `vpp ui --assets <PATH>`, `vpp assets audit --assets <PATH>`, `vpp gui --assets <PATH>`, `vpp mcp --assets <PATH>`, or `vpp jira push --assets <PATH>` (upcoming `v2.3`) (and generated or maintained with `vpp assets compile|audit|bootstrap`). `<PATH>` can be either a single `assets.yaml` file or an `assets.d/` overlay directory:
 
 - `version`: `"v1"` | `"v2"`
 - `defaults`: fallback `criticality` (`critical|high|medium|low|null`), `internet_facing` (`boolean|null`), `owner`, `env`, `tags`
 - `rules[]`: ordered pattern entries (`id` required; optional `asset_id`, `aliases[]`, `cidrs[]`, `hostnames[]`, `uris[]`, `images[]`, `repos[]`, `internet_facing` (`boolean|null`), `criticality` (`critical|high|medium|low|null`), `owner`, `env`, `tags`) matched via 5-tier precedence (`alias` -> `exact` -> longest-prefix `cidr` -> `glob` -> `unmatched_shadow`)
+  - **Jira routing tags (upcoming `v2.3`):** Rules carrying `tags.jira_project` (or `tags.jira_project_key`) project directly into `owner_routing` during `vpp jira push --assets` or GUI Jira sync, with optional `tags.jira_owner_email`, `tags.jira_issue_type`, `tags.jira_components` (`;`-delimited), and `tags.jira_labels` (`;`-delimited). For teams maintaining a plain spreadsheet instead of YAML, `vpp jira owners import <owners.csv>` loads `target,jira_project,owner_email` (optional `components,labels,issue_type`), and `vpp jira owners export --format csv|yaml` exports unified routing rules.
 - `decisions[]`: optional inline decision entries evaluated alongside `decisions.yaml` / `decisions.d/`
 
 ### GitOps Overlay Directory Rules (`assets.d/` & `decisions.d/`)
@@ -206,6 +207,8 @@ Passed via `vpp scan --decisions <PATH>`, `vpp diff --decisions <PATH>`, `vpp ex
 | `VP_HANDOFF_HMAC_KEY` | Default HMAC-SHA256 signing/verification key for `RemediationHandoff@1.0` payloads (`--handoff-hmac-env`) |
 | `VP_TRIAGE_HMAC_KEY` | Default HMAC-SHA256 signing/verification key for BOD 26-04 `TriageEvidenceManifest@1.0` bundles (`--triage-hmac-env`; required when `--require-hmac` is set) |
 | `VULNCHECK_API_TOKEN` | Default API token for online VulnCheck KEV++ sync (`--vulncheck-token-env`) |
+| `JIRA_API_TOKEN` | Runtime Jira API token for Basic Auth when `--auth-mode env` is used (or fallback if optional `vulnparse-pin[jira]` keyring support is unavailable; upcoming `v2.3`) |
+| `VPP_JIRA_CA_BUNDLE` | Optional path to a regular, non-symlink custom TLS CA bundle file for Jira HTTPS verification (upcoming `v2.3`) |
 | `VP_MODEL_HMAC_KEY` | Optional HMAC-SHA256 signing/verification key for ML model `.sig.json` manifests |
 | `VPP_DUCKDB_MEMORY_LIMIT` | Optional DuckDB memory limit applied on `.vpp.db` connections (e.g. `512MB`, `4GiB`, `12GB`) |
 | `VPP_DUCKDB_THREADS` | Optional DuckDB worker thread limit (`1..256`) applied on `.vpp.db` connections |

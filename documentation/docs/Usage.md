@@ -4,11 +4,11 @@ This is the authoritative **v2.2.1** CLI reference for VulnParse-Pin (`vpp` / `v
 
 For a 5-minute walkthrough, see [Getting Started In 5 Minutes](Getting%20Started%20In%205%20Minutes.md). For complete runnable pipelines, see [Workflow Examples](Workflow%20Examples.md) and [Deployment Options](Deployment%20Options.md).
 
-## Command Overview (16 Subcommands)
+## Command Overview (17 Subcommands)
 
 **Synopsis:** `vpp [--config PATH | --no-config] [--version | -v] [--help | -h] COMMAND ...`
 
-`vpp --help` groups all **16 subcommands** into 3 tiers:
+`vpp --help` groups all **17 subcommands** into 3 tiers:
 
 ### Core Daily Workflow
 
@@ -29,6 +29,7 @@ For a 5-minute walkthrough, see [Getting Started In 5 Minutes](Getting%20Started
 | `vpp simulate` | Run read-only counterfactual `Remediation@1.0` what-if simulations and QBR exports |
 | `vpp assets` | Compile CMDB/cloud/Nmap exports to `assets.yaml`, audit drift against `.vpp.db`, or bootstrap Shadow-IT stubs |
 | `vpp triage` | Plan, pack, and verify Automated CISA BOD 26-04 "3-Day Tier" forensic triage bundles (`plan`, `pack`, `verify`) |
+| `vpp jira` | Stateless, idempotent Jira REST API v3 remediation handoff (`init`, `owners {import,export}`, `push`) |
 | `vpp verify` | Read-only verification of `RunManifest` or `TriageEvidenceManifest@1.0` schema, digest, ledger chain, and listed outputs/bundles |
 | `vpp config` | Inspect effective workspace configuration and per-setting provenance (`show [--json]`) |
 
@@ -45,7 +46,7 @@ For a 5-minute walkthrough, see [Getting Started In 5 Minutes](Getting%20Started
 
 1. **`vpp gui`** *(default interactive)* — Zero-dependency local browser workbench included in the core install.
 2. **`vpp ui`** *(SSH / headless terminal)* — Optional Textual TUI requiring `pip install "vulnparse-pin[ui]"`.
-3. **`vpp` CLI** *(CI/CD & automation)* — Scriptable 16-subcommand interface with strict exit codes and JSON output.
+3. **`vpp` CLI** *(CI/CD & automation)* — Scriptable 17-subcommand interface with strict exit codes and JSON output.
 4. **`vpp mcp`** *(AI & IDE agents)* — Read-only-by-default stdlib MCP server over `stdio` or authenticated `streamable-http`.
 
 ## Exit Codes
@@ -53,12 +54,12 @@ For a 5-minute walkthrough, see [Getting Started In 5 Minutes](Getting%20Started
 | Exit Code | Meaning |
 | --- | --- |
 | `0` | Success (including `vpp diff`, `vpp assets audit`, `vpp triage pack`, and `vpp triage verify` when the `--fail-on` gate passes) |
-| `1` | Runtime error, input/parser failure, path or permission policy error, missing `.vpp.db` or `[ui]` extra, invalid model integrity, or `vpp verify` / `vpp triage verify` integrity failure |
-| `2` | CLI argument/usage error, invalid `vpp.toml` / `vpp init` error (`VPP_CONFIG_*`, `VPP_INIT_*`), non-TTY interactive wizard block (`VPP_NON_TTY_INTERACTIVE_BLOCKED`), `--no-csv-sanitize` without `--confirm-unsafe-csv`, invalid `--offline` URL override, `vpp diff --fail-on` policy/drift gate breach (`p1`, `p2`, `kev`, `pre-kev`, `stale-assumption`, `handoff-unverified`, `triage-unverified`), `vpp triage pack/verify --fail-on` verdict policy breach (`suspicious`, `inconclusive`), `vpp defer --triage-manifest` rejection, or `vpp assets audit --fail-on` drift breach (`shadow`, `stale-rules`, `any`) |
+| `1` | Runtime error, input/parser failure, path or permission policy error, missing `.vpp.db` or `[ui]` extra, invalid model integrity, `vpp jira push` receipt containing one or more `ERROR` entries, or `vpp verify` / `vpp triage verify` integrity failure |
+| `2` | CLI argument/usage error, invalid `vpp.toml` / `vpp init` error (`VPP_CONFIG_*`, `VPP_INIT_*`), non-TTY interactive wizard/confirmation block (`VPP_NON_TTY_INTERACTIVE_BLOCKED` on `vpp defer`, `vpp init`, `vpp jira init`, or `vpp jira push`), Jira fail-closed block (`VPP_JIRA_OFFLINE_BLOCKED`, `VPP_JIRA_SSRF_BLOCKED`, `VPP_JIRA_AUTH_MISSING`, `VPP_JIRA_CIRCUIT_BREAKER`, `VPP_JIRA_NOT_CONFIGURED`, or invalid `owners.csv` / `--handoff` / `--verify-diff` / `--receipt-out`), `--no-csv-sanitize` without `--confirm-unsafe-csv`, invalid `--offline` URL override, `vpp diff --fail-on` policy/drift gate breach (`p1`, `p2`, `kev`, `pre-kev`, `stale-assumption`, `handoff-unverified`, `triage-unverified`), `vpp triage pack/verify --fail-on` verdict policy breach (`suspicious`, `inconclusive`), `vpp defer --triage-manifest` rejection, or `vpp assets audit --fail-on` drift breach (`shadow`, `stale-rules`, `any`) |
 
 ## Shared Runtime, Security & Portability Flags
 
-Every subcommand (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`) accepts these shared options:
+Every subcommand (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `jira`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`) accepts these shared options:
 
 ### General Options
 
@@ -283,7 +284,7 @@ Launch the built-in, zero-dependency local browser GUI workbench over `.vpp.db` 
 - **7 Inline Glossary Tooltips:** Hover or focus badges for plain-English definitions of `Track A`, `Track B`, `Pre-KEV`, `Shadow ML`, `OCC ETag`, `UNVERIFIED_ASSET_MISSING`, and `VEX_CONFLICT_OVERRIDE`.
 - **Non-Destructive `409 Conflict` Banner:** When external edits change `assets.yaml`/`assets.d/` or `decisions.yaml`/`decisions.d/` while you are working, `vpp gui` preserves your pending edits and displays a **`Reload Latest State`** button to refresh the ETag before retrying.
 
-Built-in workflows include the **Handoff Builder** (previewing and creating signed remediation handoffs), **Shadow-IT Quick-Tag** (previewing YAML fragments and promoting shadow assets), **Copy GitOps Fragment YAML** (rendering reviewable deferral fragments), **Forensic Triage** (read-only triage plan previews, artifact inspection, bundle verification, a live Copy CLI bar, and `--allow-write` plan creation, evidence packing, and DB-attested verification via `/api/triage/plan`, `/api/triage/pack`, and `/api/triage/verify`), and `forensic_evidence` deferral fields protected by `Sec-Fetch-Site`, `Origin`, `Referer`, `X-VPP-CSRF`, and `ETag`/`If-Match` (`409 Conflict`) optimistic concurrency checks.
+Built-in workflows include the **Handoff Builder** (previewing and creating signed remediation handoffs), **Send to Jira** (modal for configuring Jira, importing `owners.csv`, previewing `CREATE`/`UPDATE`/`REOPEN`/`CLOSE`/`NOOP` sync plans, pushing tickets, and viewing live patch-group ticket status badges via `/assets/vpp-jira.js` and `/api/jira/*`), **Shadow-IT Quick-Tag** (previewing YAML fragments and promoting shadow assets), **Copy GitOps Fragment YAML** (rendering reviewable deferral fragments), **Forensic Triage** (read-only triage plan previews, artifact inspection, bundle verification, a live Copy CLI bar, and `--allow-write` plan creation, evidence packing, and DB-attested verification via `/api/triage/plan`, `/api/triage/pack`, and `/api/triage/verify`), and `forensic_evidence` deferral fields protected by `Sec-Fetch-Site`, `Origin`, `Referer`, `X-VPP-CSRF`, and `ETag`/`If-Match` (`409 Conflict`) optimistic concurrency checks.
 
 ```bash
 vpp gui [OPTIONS]
@@ -296,13 +297,15 @@ vpp gui [OPTIONS]
 | `--host HOST` | `127.0.0.1` | HTTP bind host (non-loopback refuses startup without `--auth-token-env` holding at least `16` characters). |
 | `--port PORT` | `8787` (or `vpp.toml` `gui_port` on loopback) | HTTP listen port (`0..65535`; `0` selects an ephemeral OS-assigned port). `vpp.toml` `gui_port` applies only when binding to a loopback host. |
 | `--no-open` | `False` | Do not automatically open a web browser on startup. |
-| `--allow-write` | `False` | Enable write-gated GUI actions: falsifiable deferrals (`GUI_DEFERRAL_RECORDED`), Shadow-IT rule promotion (`GUI_ASSET_RULE_PROMOTED`), signed handoff creation (`REMEDIATION_HANDOFF_CREATED`), and Forensic Triage kit compilation, evidence packing, and DB-attested verification (`MCP_TRIAGE_PLAN_CREATED`, `TRIAGE_EVIDENCE_PACKED`, `TRIAGE_EVIDENCE_VERIFIED`). |
+| `--allow-write` | `False` | Enable write-gated GUI actions: falsifiable deferrals (`GUI_DEFERRAL_RECORDED`), Shadow-IT rule promotion (`GUI_ASSET_RULE_PROMOTED`), signed handoff creation (`REMEDIATION_HANDOFF_CREATED`), Jira config save / `owners.csv` import / ticket push (`POST /api/jira/config`, `/api/jira/owners/import`, `/api/jira/push`, recording `JIRA_HANDOFF_SYNCED`; `GET /api/jira/status` and `POST /api/jira/preview` remain read-only), and Forensic Triage kit compilation, evidence packing, and DB-attested verification (`MCP_TRIAGE_PLAN_CREATED`, `TRIAGE_EVIDENCE_PACKED`, `TRIAGE_EVIDENCE_VERIFIED`). |
 | `--auth-token-env ENV_VAR` | `None` | Environment variable holding a Bearer token (required and `>= 16` chars for non-loopback binds; verified with constant-time comparison). |
 | `--allowed-host HOST` | `None` | Explicitly allowed HTTP `Host`/`Origin` hostname or IP literal (repeatable; required when binding to unspecified wildcard addresses such as `0.0.0.0` or `::`). |
 | `--assets PATH` | `None` | Optional `assets.yaml` file or `assets.d/` directory for inventory audit (`Assets & Shadow IT` tab), GitOps YAML export, and Shadow-IT Quick-Tag promotion. |
 | `--decisions PATH` | `None` | Optional `decisions.yaml` file or `decisions.d/` directory for write-gated deferral recording. |
 | `--workspace-root DIR` | `None` | Explicit workspace root directory for path confinement. When set, read confinement is enabled by default and restricts file reads and writes strictly to the specified workspace root. |
 | `--template-dir DIR` | `None` | Custom Jinja2 reporting templates directory for GUI exports. |
+| `--offline` / `--no-offline` | `False` | Enforce strict zero-egress offline mode (blocks outbound Jira handoff calls; overrides `vpp.toml` `offline`). |
+| `--allow-private-jira` | `False` | Permit RFC 1918 (`10/8`, `172.16/12`, `192.168/16`) and IPv6 ULA private HTTPS Jira Data Center endpoints (loopback, link-local/cloud IMDS, and non-HTTPS URLs remain unconditionally blocked). |
 
 Examples:
 
@@ -758,6 +761,75 @@ vpp config [show] [--config PATH | --no-config] [--json]
 | --- | --- | --- |
 | `action` (positional) | `show` | Config inspection action (`show`). |
 | `--json` | `False` | Emit `config_path`, `workspace_root`, `no_config`, and per-setting `settings.<key>.{value,source}` provenance as JSON. |
+
+---
+
+### 17. `vpp jira`
+
+Run stateless, idempotent **Jira REST API v3** remediation handoffs directly from `.vpp.db` with zero central middleware server. Tokens are resolved at runtime from the optional OS keyring extra (`pip install "vulnparse-pin[jira]"`, `keyring>=25.0.0`) or `JIRA_API_TOKEN`—never persisted into `.vpp.db`, `vpp.toml`, or sync receipts. Set `VPP_JIRA_CA_BUNDLE` if connecting to an enterprise Jira Data Center endpoint signed by a private CA.
+
+```bash
+vpp jira init [OPTIONS]
+vpp jira owners import owners.csv [OPTIONS]
+vpp jira owners export [OPTIONS]
+vpp jira push [OPTIONS]
+```
+
+#### `vpp jira init` — Configure & Verify Jira Workspace Connection
+
+Prompts interactively on a TTY and verifies live credentials against `/rest/api/3/myself` and `/rest/api/3/project/search` before persisting non-secret config to `.vpp.db` (`jira_config`). In non-TTY/CI environments (or with `--non-interactive`), `--base-url`, `--email`, and `--project` are required or the command exits `2` (`VPP_NON_TTY_INTERACTIVE_BLOCKED`).
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--db PATH` | `.vpp.db` | DuckDB workspace database path. |
+| `--non-interactive` | `False` | Fail closed instead of prompting on TTY; requires `--base-url`, `--email`, and `--project`. |
+| `--base-url URL` | `None` | Jira HTTPS base URL (for example `https://acme.atlassian.net`). |
+| `--email EMAIL` | `None` | Jira account email for Basic Auth. |
+| `--project KEY` | `None` | Default Jira project key (for example `SEC`). |
+| `--issue-type TYPE` | `Task` | Default Jira issue type. |
+| `--reopen-status STATUS` | `To Do` | Target Jira status name when reopening verified failures. |
+| `--close-status STATUS` | `Done` | Target Jira status name when closing verified fixes. |
+| `--auth-mode {keyring,env}` | `keyring` | Secret backend: OS keyring (`vulnparse-pin[jira]`) or `JIRA_API_TOKEN` environment variable. |
+| `--max-create N` | `25` | Circuit breaker limit for maximum new Jira issues per sync (`1..500`). |
+| `--offline` / `--no-offline` | `False` | Enforce strict zero-egress offline mode (fails closed with `VPP_JIRA_OFFLINE_BLOCKED`). |
+| `--allow-private-jira` | `False` | Permit RFC 1918 (`10/8`, `172.16/12`, `192.168/16`) and IPv6 ULA private HTTPS Jira endpoints (loopback and cloud IMDS remain blocked). |
+| `--json` | `False` | Emit configuration result as JSON. |
+
+#### `vpp jira owners` — Import `owners.csv` or Export Routing Rules
+
+Import plain 3-column (`target,jira_project,owner_email`) or extended (`components,labels,issue_type`, with `;`-delimited `components`/`labels`) CSV spreadsheets into `.vpp.db` (`owner_routing`) without overwriting `gui_memory` or `assets_d` rules, or export unified rules as formula-injection-sanitized CSV or `assets.d/`-compatible YAML.
+
+| Argument / Flag | Default | Description |
+| --- | --- | --- |
+| `owners_action` (positional) | **Required** | Owner routing action: `import` or `export`. |
+| `csv_path` (positional) | `None` | Path to `owners.csv` file (required for `import`; `10 MiB` max, pinned non-symlink read). |
+| `--db PATH` | `.vpp.db` | DuckDB workspace database path. |
+| `--format {csv,yaml}` | `csv` | Export format for `vpp jira owners export` (`csv` or `assets.d/` `yaml`). |
+| `-o PATH`, `--output PATH` | stdout | Output file path for `vpp jira owners export` (omit or pass `-` for stdout). |
+| `--json` | `False` | Emit import/export summary as JSON. |
+
+#### `vpp jira push` — Idempotent 3-Phase Remediation Sync
+
+Builds a read-only sync plan (`CREATE`/`UPDATE`/`REOPEN`/`CLOSE`/`NOOP`) keyed by `vpp-managed` + `vpp-id:<12-hex>` and `vpp.handoff` `payload_hash`, checks the `max_create` circuit breaker before any writes, runs HTTP mutations with zero DuckDB lock held, and records receipts (`jira_sync_receipts`) plus a `JIRA_HANDOFF_SYNCED` ledger event.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--db PATH` | `.vpp.db` | DuckDB workspace database path. |
+| `--run-id ID` | Latest populated run | Target `run_id` in `.vpp.db`. |
+| `--assets PATH` | `None` | Optional `assets.yaml` or `assets.d/` directory to overlay and sync `assets_d` Jira routing rules. |
+| `--yes` | `False` | Skip interactive confirmation prompt (required in non-TTY CI when mutations are planned unless `--dry-run` is set). |
+| `--dry-run` | `False` | Plan Jira sync read-only without creating, updating, or transitioning issues. |
+| `--handoff PATH` | `None` | Optional explicit `RemediationHandoff@1.0` JSON file. |
+| `--verify-diff PATH` | `None` | Optional verification diff JSON produced by `vpp diff --verify-handoff <ID_OR_PATH> --output-json <PATH>`. |
+| `--max-create N` | Stored config (`25`) | Override circuit breaker limit for new Jira issue creations (`1..500`). |
+| `--no-reopen` | `False` | Disable automatic reopening of `Done` tickets whose findings remain active. |
+| `--no-auto-close` | `False` | Disable automatic closing of tickets confirmed remediated by verification diff. |
+| `--receipt-out PATH` | `None` | Write auditable SHA-256 Jira sync receipt JSON file (`0o600` POSIX permissions; symlinks and hardlinks refused). |
+| `--offline` / `--no-offline` | `False` | Enforce strict zero-egress offline mode (fails closed with `VPP_JIRA_OFFLINE_BLOCKED`). |
+| `--allow-private-jira` | `False` | Permit RFC 1918 (`10/8`, `172.16/12`, `192.168/16`) and IPv6 ULA private HTTPS Jira endpoints (loopback and cloud IMDS remain blocked). |
+| `--json` | `False` | Emit sync plan or receipt summary as JSON. |
+
+*(See [Remediation Handoff and GitOps Workflows](Remediation%20Handoff%20and%20GitOps%20Workflows.md#3-stateless-jira-rest-api-v3-handoff-vpp-jira-vpp-gui) for the `owners.csv` schema, 4-tier routing precedence, closed-loop auto-close blocks, and security guardrails.)*
 
 ---
 

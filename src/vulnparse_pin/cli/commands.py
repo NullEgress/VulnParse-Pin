@@ -85,6 +85,7 @@ from vulnparse_pin.cli.subcommands.init_config_cmd import (
     run_init_command,
 )
 from vulnparse_pin.cli.subcommands.intel_cmd import run_intel_command
+from vulnparse_pin.cli.subcommands.jira_cmd import run_jira_command
 from vulnparse_pin.cli.subcommands.intel_health import (
     _ALLOWED_SQLITE_TABLES,
     _INTEL_ENV_NAME_RE,

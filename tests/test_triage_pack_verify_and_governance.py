@@ -1496,16 +1496,17 @@ def test_gui_api_triage_runs_headers_premigration_ro_and_workbench_invariants(
 
 
 # ---------------------------------------------------------------------------
-# 8. Packaging CLI Assets (`generate_cli_assets.py`) for All 16 Subcommands
+# 8. Packaging CLI Assets (`generate_cli_assets.py`) for All 17 Subcommands
 # ---------------------------------------------------------------------------
 
 
 def test_packaging_generate_cli_assets_all_14_subcommands_and_shell_syntax(tmp_path: Path) -> None:
     parser, subs = build_parser()
-    assert len(subs) == 16
+    assert len(subs) == 17
     assert "triage" in subs
     assert "init" in subs
     assert "config" in subs
+    assert "jira" in subs
 
     repo_root = Path(__file__).resolve().parents[1]
     gen_script = repo_root / "packaging" / "generate_cli_assets.py"
@@ -1519,7 +1520,7 @@ def test_packaging_generate_cli_assets_all_14_subcommands_and_shell_syntax(tmp_p
     assert proc.returncode == 0, f"generate_cli_assets failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
     root_man = (out_dir / "vpp.1").read_text(encoding="utf-8").replace(r"\-", "-")
-    for needle in ("init", "config", "triage", "plan", "pack", "verify", "--triage-manifest", "--collection-workspace", "--artifacts-dir", "triage-unverified"):
+    for needle in ("init", "config", "jira", "triage", "plan", "pack", "verify", "--triage-manifest", "--collection-workspace", "--artifacts-dir", "triage-unverified"):
         assert needle in root_man, f"Missing {needle!r} in vpp.1"
 
     bash_comp = out_dir / "vpp.bash"

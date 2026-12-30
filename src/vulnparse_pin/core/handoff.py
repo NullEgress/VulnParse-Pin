@@ -1925,6 +1925,8 @@ def dispatch_handoff_webhook(
         ).hexdigest()
         headers["X-VPP-Signature-256"] = f"sha256={sig_hex}"
 
+    from vulnparse_pin.utils.http_egress import assert_no_redirect as _assert_no_redirect
+
     response = post_pinned_fn(
         clean_url,
         pinned_ip=pinned_ip,
@@ -1932,12 +1934,8 @@ def dispatch_handoff_webhook(
         headers=headers,
         timeout=timeout_pair,
     )
+    _assert_no_redirect(response, requested_url=clean_url, label="Handoff webhook delivery")
     status_code = int(getattr(response, "status_code", 0) or 0)
-    if 300 <= status_code < 400:
-        raise RuntimeError("Handoff webhook delivery encountered an unexpected redirect response.")
-    resp_url = getattr(response, "url", None)
-    if resp_url and str(resp_url) != clean_url:
-        raise RuntimeError("Handoff webhook delivery encountered an unexpected redirect target.")
     response.raise_for_status()
 
     return {

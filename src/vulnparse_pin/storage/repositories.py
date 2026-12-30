@@ -697,9 +697,63 @@ def ensure_v21_schema(db: Any) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jira_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            base_url VARCHAR NOT NULL,
+            user_email VARCHAR NOT NULL,
+            auth_mode VARCHAR NOT NULL DEFAULT 'keyring',
+            default_project VARCHAR NOT NULL,
+            default_issue_type VARCHAR NOT NULL DEFAULT 'Task',
+            reopen_status VARCHAR DEFAULT 'To Do',
+            close_status VARCHAR DEFAULT 'Done',
+            max_create INTEGER NOT NULL DEFAULT 25,
+            auto_reopen BOOLEAN NOT NULL DEFAULT TRUE,
+            auto_close BOOLEAN NOT NULL DEFAULT TRUE,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS owner_routing (
+            rule_id VARCHAR PRIMARY KEY,
+            source VARCHAR NOT NULL,
+            match_type VARCHAR NOT NULL,
+            match_pattern VARCHAR NOT NULL,
+            jira_project VARCHAR NOT NULL,
+            owner_email VARCHAR,
+            owner_account_id VARCHAR,
+            issue_type VARCHAR,
+            components_json VARCHAR DEFAULT '[]',
+            labels_json VARCHAR DEFAULT '[]',
+            specificity INTEGER NOT NULL,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jira_sync_receipts (
+            receipt_id VARCHAR PRIMARY KEY,
+            run_id VARCHAR NOT NULL,
+            handoff_sha256 VARCHAR NOT NULL,
+            vpp_id VARCHAR NOT NULL,
+            remediation_action_key VARCHAR NOT NULL,
+            jira_project VARCHAR NOT NULL,
+            jira_key VARCHAR,
+            action VARCHAR NOT NULL,
+            payload_hash VARCHAR NOT NULL,
+            detail VARCHAR,
+            synced_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
 
 
 _RUN_SCOPED_CHILD_TABLES: Tuple[str, ...] = (
+    "jira_sync_receipts",
     "triage_runs",
     "vex_statements",
     "remediation_handoffs",
@@ -723,6 +777,7 @@ def _clear_run_children(conn: duckdb.DuckDBPyConnection, run_id: str) -> None:
     for table in _RUN_SCOPED_CHILD_TABLES:
         if (
             table in (
+                "jira_sync_receipts",
                 "triage_runs",
                 "vex_statements",
                 "remediation_handoffs",

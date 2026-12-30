@@ -51,6 +51,7 @@ ml = ["onnxruntime>=1.20.0"]
 ml-train = ["scikit-learn>=1.5.0"]
 dev = ["pytest>=9.0.3", "pytest-asyncio>=0.25.0", "build>=1.2.2"]
 sbom = ["cyclonedx-bom>=7.3.0"]
+jira = ["keyring>=25.0.0"]
 
 [project.urls]
 Homepage = "https://vulnparse-pin.com"
@@ -84,6 +85,7 @@ vulnparse_pin = [
     "core/schemas/*.json",
     "storage/*.sql",
     "reporting/templates/*.j2",
+    "ui/assets/*.js",
 ]
 
 [tool.setuptools.exclude-package-data]

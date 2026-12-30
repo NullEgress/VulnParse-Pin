@@ -300,3 +300,50 @@ CREATE TABLE IF NOT EXISTS triage_runs (
     metadata_json VARCHAR DEFAULT '{}',
     PRIMARY KEY (run_id, triage_id)
 );
+
+-- Non-secret Jira connection & default workflow preferences (v2.3+)
+CREATE TABLE IF NOT EXISTS jira_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    base_url VARCHAR NOT NULL,
+    user_email VARCHAR NOT NULL,
+    auth_mode VARCHAR NOT NULL DEFAULT 'keyring',
+    default_project VARCHAR NOT NULL,
+    default_issue_type VARCHAR NOT NULL DEFAULT 'Task',
+    reopen_status VARCHAR DEFAULT 'To Do',
+    close_status VARCHAR DEFAULT 'Done',
+    max_create INTEGER NOT NULL DEFAULT 25,
+    auto_reopen BOOLEAN NOT NULL DEFAULT TRUE,
+    auto_close BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Unified routing table compiling assets.d/ YAML, owners.csv, and GUI "Remember Owner" edits
+CREATE TABLE IF NOT EXISTS owner_routing (
+    rule_id VARCHAR PRIMARY KEY,
+    source VARCHAR NOT NULL,
+    match_type VARCHAR NOT NULL,
+    match_pattern VARCHAR NOT NULL,
+    jira_project VARCHAR NOT NULL,
+    owner_email VARCHAR,
+    owner_account_id VARCHAR,
+    issue_type VARCHAR,
+    components_json VARCHAR DEFAULT '[]',
+    labels_json VARCHAR DEFAULT '[]',
+    specificity INTEGER NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Auditable SHA-256-stamped Jira sync receipts
+CREATE TABLE IF NOT EXISTS jira_sync_receipts (
+    receipt_id VARCHAR PRIMARY KEY,
+    run_id VARCHAR NOT NULL,
+    handoff_sha256 VARCHAR NOT NULL,
+    vpp_id VARCHAR NOT NULL,
+    remediation_action_key VARCHAR NOT NULL,
+    jira_project VARCHAR NOT NULL,
+    jira_key VARCHAR,
+    action VARCHAR NOT NULL,
+    payload_hash VARCHAR NOT NULL,
+    detail VARCHAR,
+    synced_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

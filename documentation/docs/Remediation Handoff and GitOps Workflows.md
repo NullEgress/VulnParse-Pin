@@ -2,10 +2,11 @@
 
 VulnParse-Pin `v2.2.1` closes the loop between vulnerability prioritization, engineering remediation, and Git-based governance—without requiring a central database server or SaaS backend.
 
-This guide covers two complementary workflows:
+This guide covers three complementary workflows:
 
 1. **Closed-Loop Remediation Handoffs (`RemediationHandoff@1.0`):** Export a tamper-evident patch contract for engineers or coding agents, apply the fixes, and let `vpp diff` mathematically prove that every expected finding closed without regressions.
 2. **Zero-Server GitOps Overlays (`assets.d/` and `decisions.d/`):** Manage asset rules and risk waivers as small, reviewable YAML fragments in Pull Requests / Merge Requests, with fail-closed conflict detection and optimistic concurrency protection.
+3. **Stateless Jira REST API v3 Handoff (`vpp jira` & `vpp gui`):** Sync prioritized patch groups directly to Jira Cloud or Jira Data Center with deterministic idempotency, owner routing, circuit breakers, and closed-loop verification gates—zero middleware server required.
 
 ---
 
@@ -166,6 +167,79 @@ When teams or agents update shared `decisions.yaml` / `decisions.d/` or `assets.
 - **CLI (`vpp defer --expected-sha256 <digest>`):** Verifies the current on-disk `decisions` SHA-256 before writing; if another user modified the policy first, `vpp defer` aborts with **`VPP_OCC_CONFLICT`** without overwriting their changes. Pass **`--expected-sha256 absent`** as a create-only guard when you want `vpp defer` to fail if the target `decisions.yaml` already exists.
 - **MCP (`vpp_propose_deferral`):** Accepts `expected_decisions_sha256` / `expected_sha256` and rejects stale writes fail-closed (`VPP_OCC_CONFLICT`) when the on-disk decisions digest has changed.
 - **GUI (`vpp gui`):** Supports `expected_decisions_sha256` / `expected_assets_sha256` / `expected_sha256` and HTTP `ETag` / `If-Match` headers, returning **HTTP `409 Conflict`** (`VPP_OCC_CONFLICT`) with an **`OCC ETag`** banner showing expected vs. current on-disk digests. Your pending browser edits are preserved—click **`Reload Latest State`** to refresh cleanly before submitting again.
+
+---
+
+## 3. Stateless Jira REST API v3 Handoff (`vpp jira` & `vpp gui`)
+
+Teams that track remediation in Jira Cloud or Jira Data Center can sync prioritized `RemediationHandoff@1.0` patch groups directly from `.vpp.db`—without running a webhook broker, SaaS relay, or middleware database.
+
+- **Zero Secrets at Rest:** API tokens are never saved in `.vpp.db`, `vpp.toml`, or sync receipts. Install the optional keyring extra (`pip install "vulnparse-pin[jira]"`, `keyring>=25.0.0`, MIT) for OS Keychain / Secret Service storage, or export `JIRA_API_TOKEN` at runtime with `--auth-mode env`.
+- **Hardened Egress (`http_egress.py`):** All requests enforce HTTPS-only, DNS-pinned sockets, redirect blocking, bounded reads, and strict SSRF protection. Use `VPP_JIRA_CA_BUNDLE` for private enterprise CA bundles and pass `--allow-private-jira` explicitly for RFC 1918 (`10/8`, `172.16/12`, `192.168/16`) or IPv6 ULA Jira Data Center hosts (loopback, cloud IMDS, and non-HTTPS URLs remain unconditionally blocked). `vpp.toml` rejects `jira`, `jira_*`, and `allow_private*` keys fail-closed (`VPP_CONFIG_PRIVILEGED_KEY`).
+
+### 3-Phase Lock-Free Sync & Idempotency
+
+Every `vpp jira push` and GUI push executes in three clean phases so DuckDB write locks are never held across network I/O:
+
+1. **Phase 1 (Read-Only Snapshot):** Reads `.vpp.db` configuration, handoff actions, routing rules (overlaying `--assets` / `assets.d/` rules in memory), and optional `--verify-diff` context, then closes the database handle.
+2. **Phase 2 (Stateless Planning, Safety Gates & HTTP Sync):** Evaluates each patch-group partition against live Jira REST API v3 issues matched by the `vpp-managed` label and deterministic `vpp-id:<12-hex>` SHA-256 key (`project_key|remediation_action_key`), assigning one of five actions:
+   - **`CREATE`:** No managed issue exists yet for this `(project_key, remediation_action_key)` pair.
+   - **`UPDATE`:** Managed issue exists and its `vpp.handoff` entity property `payload_hash` (16-hex SHA-256 over sorted assets, CVEs, SSVC decision, and fix action) changed—updates issue and posts a delta comment.
+   - **`REOPEN`:** Issue is in a `Done` state, but follow-up verification shows findings remain active (disabled with `--no-reopen`).
+   - **`CLOSE`:** Follow-up verification confirms all scoped findings closed cleanly (disabled with `--no-auto-close`).
+   - **`NOOP`:** Managed issue already matches the current `payload_hash` with no transition needed.
+   If planned `CREATE` operations exceed the `max_create` circuit breaker (default **`25`**, allowed range **`1..500`**), sync aborts immediately with `VPP_JIRA_CIRCUIT_BREAKER` and **`0`** Jira writes. Non-TTY CI runs require `--yes` (or `--dry-run`) when any mutations are planned.
+3. **Phase 3 (Short Commit & Audit Receipt):** Opens a brief read-write `.vpp.db` handle to save synced `assets_d` rules, optional `gui_memory` owner overrides (only for succeeded sync pairs), cached Jira `accountId` values, `jira_sync_receipts`, and a hash-chained **`JIRA_HANDOFF_SYNCED`** ledger event. Pass `--receipt-out <path>` to write an auditable `0o600` POSIX SHA-256 receipt JSON file (symlinks and hardlinks are refused).
+
+### Closed-Loop Verification & Auto-Close Blocks
+
+Produce a verification diff JSON using `vpp diff --verify-handoff <ID_OR_PATH> --output-json out/verify_diff.json` and pass it to `vpp jira push --verify-diff out/verify_diff.json`. Auto-close is **fail-closed** and automatically blocked in all of these conditions:
+
+- **`UNVERIFIED_ASSET_MISSING`:** One or more touched assets disappeared from the follow-up scan.
+- **Unverified BOD 26-04 3-Day Forensic Triage:** Any 3-day tier finding in scope lacks a **`CLEAN_NO_IOC_DETECTED`** attestation.
+- **`REGRESSED_OR_NEW_EXPOSURE`:** New high-risk or escalated exposure appeared on a touched asset.
+- **`PARTIALLY_CLOSED` / `UNRESOLVED`:** One or more targeted findings remain active (keeps tickets open, or reopens `Done` tickets unless `--no-reopen` is set).
+
+### `owners.csv` Schema & Export
+
+Import spreadsheet-friendly owner mappings with `vpp jira owners import owners.csv` (`10 MiB` max, pinned `dir_fd` + `O_NOFOLLOW` non-symlink read). Comments starting with `#` and blank lines are skipped:
+
+| Column | Required | Format & Notes |
+| --- | :---: | --- |
+| `target` | Yes | Auto-classified as `tag:<value>`, wildcard (`*`), IPv4/IPv6 CIDR, repository/image path (contains `/`), or hostname/glob. |
+| `jira_project` | Yes | Uppercase Jira project key (1–16 chars starting with `A-Z`, e.g., `PAY`, `SEC_OPS`). |
+| `owner_email` | Yes | Valid ASCII email address resolved to a Jira `accountId` at sync time. |
+| `components` | No | Semicolon-delimited (`;`) Jira component names (e.g., `checkout;api`). |
+| `labels` | No | Semicolon-delimited (`;`) Jira labels (e.g., `prod;tier-1`). |
+| `issue_type` | No | Jira issue type override (defaults to workspace `default_issue_type`, typically `Task`). |
+
+```csv
+target,jira_project,owner_email,components,labels,issue_type
+payments-api-01.internal,PAY,payments-oncall@example.org,checkout;api,prod;tier-1,Bug
+ghcr.io/acme/web-*,WEB,web-team@example.org,frontend,container,Task
+tag:dmz,NET,netsec@example.org,edge,external,Task
+```
+
+Export unified routing rules anytime with `vpp jira owners export --format csv` (formula-injection sanitized) or `--format yaml` (`assets.d/`-compatible YAML with `tags.jira_project`, `tags.jira_components`, `tags.jira_labels`, and `tags.jira_issue_type`).
+
+### 4-Tier Routing Precedence & Multi-Project Splitting
+
+When evaluating rules for each affected asset, VulnParse-Pin ranks **match specificity first**, then **4-tier source precedence**, then ascending `rule_id`:
+
+1. **Specificity:** Exact `host` / `repo` (**`300`**) > glob `host` / `repo` (**`250`**) > `cidr` / `tag` (**`200`**) > `wildcard` (**`100`**).
+2. **4-Tier Source Tie-Breaker:** **`gui_memory`** > **`assets_d`** > **`owners_csv`** > **`default_project`** (`jira_config.default_project`).
+
+Rules in `assets.d/` opt into Jira routing using `tags.jira_project` (or `tags.jira_project_key`), optional `tags.jira_owner_email` (falling back to rule `owner`), `tags.jira_issue_type`, `;`-delimited `tags.jira_components`, and `tags.jira_labels`. `env` tags act as global `tag` matchers only when a rule has no host, repo, or CIDR selectors.
+
+When a single remediation patch group spans assets routed to different Jira projects (for example `PAY` and `WEB`), `vpp jira` deterministically **splits the patch group** into one managed issue per destination project—each with its own `vpp-id:<12-hex>` key, filtered asset list, and assigned owner.
+
+### Browser GUI **Send to Jira** Modal (`vpp gui`)
+
+Launch `vpp gui --db .vpp.db --assets assets.d/ --allow-write` to manage Jira handoffs visually (served via `/assets/vpp-jira.js` and `/api/jira/*`):
+
+- Patch groups show live clickable ticket status badges backed by `GET /api/jira/status` (5-minute metadata cache; zero outbound HTTP when unconfigured or `--offline`).
+- Select one or more patch groups and click **Send to Jira** to preview exact `CREATE`/`UPDATE`/`REOPEN`/`CLOSE`/`NOOP` counts (read-only via `POST /api/jira/preview`), override destination project/owner, toggle **Remember owner assignments for future scans** (saved as `gui_memory`), or click **Import owners.csv**.
+- Saving config (`POST /api/jira/config`), importing CSV rules (`POST /api/jira/owners/import`), and pushing tickets (`POST /api/jira/push`) all require `--allow-write`. Pass `--offline` to enforce strict zero-egress or `--allow-private-jira` for private HTTPS Jira Data Center endpoints.
 
 ---
 

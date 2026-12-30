@@ -46,6 +46,7 @@ SUBCOMMANDS = frozenset({
     "triage",
     "init",
     "config",
+    "jira",
 })
 
 _DEMO_NMAP_SAMPLE_NAME = "base_test_nmap.xml"
@@ -101,6 +102,9 @@ _VALUE_TAKING_FLAGS = frozenset({
     "--decision-rationale", "--decision-expires-at",
     "--config", "--persona", "--default-export-format", "--gui-port",
     "--dir", "--intel-cache-dir",
+    "--base-url", "--email", "--project", "--issue-type", "--auth-mode",
+    "--reopen-status", "--close-status", "--max-create", "--verify-diff",
+    "--receipt-out",
 })
 
 
@@ -203,7 +207,7 @@ class _OctalAwareDefaultsHelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
 
 _HELP_COMMAND_TIERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Core Daily Workflow", ("demo", "init", "scan", "gui", "diff", "export")),
-    ("Triage & Governance", ("defer", "simulate", "assets", "triage", "verify", "config")),
+    ("Triage & Governance", ("defer", "simulate", "assets", "triage", "jira", "verify", "config")),
     ("Automation & Advanced", ("ui", "mcp", "intel", "ml")),
 )
 
@@ -1310,6 +1314,8 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     gui_p.add_argument("--decisions", default=None, metavar="PATH", help="Optional decisions.yaml file or decisions.d/ directory for write-gated GUI deferrals.")
     gui_p.add_argument("--workspace-root", default=None, metavar="DIR", help="Explicit workspace root directory for PFH path confinement.")
     gui_p.add_argument("--template-dir", type=valid_existing_dir, default=None, metavar="DIR", help="Custom Jinja2 reporting templates directory.")
+    gui_p.add_argument("--offline", action=argparse.BooleanOptionalAction, default=False, help="Enforce strict zero-egress offline mode (blocks outbound Jira handoff calls).")
+    gui_p.add_argument("--allow-private-jira", action="store_true", default=False, help="Permit RFC 1918 / ULA private HTTPS Jira Data Center endpoints (loopback and cloud IMDS remain blocked).")
 
     # 12. vpp assets
     assets_p = subparsers.add_parser(
@@ -1512,6 +1518,77 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
     config_p.add_argument("action", nargs="?", choices=["show"], default="show", help="Config action: show.")
     config_p.add_argument("--json", dest="json_output", action="store_true", default=False, help="Emit effective config and provenance as JSON.")
 
+    # 17. vpp jira
+    jira_p = subparsers.add_parser(
+        "jira",
+        help="Stateless, idempotent Jira REST API v3 remediation handoff (init, owners, push).",
+        formatter_class=_OctalAwareDefaultsHelpFormatter,
+        allow_abbrev=False,
+    )
+    _add_common_runtime_options(jira_p)
+    jira_subparsers = jira_p.add_subparsers(
+        dest="jira_action",
+        metavar="ACTION",
+        required=True,
+    )
+
+    jira_init_p = jira_subparsers.add_parser(
+        "init",
+        help="Configure Jira connection preferences and validate REST API v3 credentials.",
+        formatter_class=_OctalAwareDefaultsHelpFormatter,
+        allow_abbrev=False,
+    )
+    _add_common_runtime_options(jira_init_p, suppress_defaults=True)
+    jira_init_p.add_argument("--db", default=".vpp.db", metavar="PATH", help="DuckDB workspace database path.")
+    jira_init_p.add_argument("--non-interactive", action="store_true", default=False, help="Fail closed instead of prompting on TTY; requires --base-url, --email, --project.")
+    jira_init_p.add_argument("--base-url", default=None, metavar="URL", help="Jira HTTPS base URL (e.g. https://acme.atlassian.net).")
+    jira_init_p.add_argument("--email", default=None, metavar="EMAIL", help="Jira account email for Basic Auth.")
+    jira_init_p.add_argument("--project", default=None, metavar="KEY", help="Default Jira project key (e.g. SEC).")
+    jira_init_p.add_argument("--issue-type", default=None, metavar="TYPE", help="Default Jira issue type (default: Task).")
+    jira_init_p.add_argument("--reopen-status", default=None, metavar="STATUS", help="Target Jira status name when reopening verified failures (default: To Do).")
+    jira_init_p.add_argument("--close-status", default=None, metavar="STATUS", help="Target Jira status name when closing verified fixes (default: Done).")
+    jira_init_p.add_argument("--auth-mode", choices=["keyring", "env"], default=None, help="Secret backend: OS keyring (vulnparse-pin[jira]) or JIRA_API_TOKEN env.")
+    jira_init_p.add_argument("--max-create", type=int, default=None, metavar="N", help="Circuit breaker max new Jira issues per sync (default: 25).")
+    jira_init_p.add_argument("--offline", action=argparse.BooleanOptionalAction, default=False, help="Enforce strict zero-egress offline mode (fails closed).")
+    jira_init_p.add_argument("--allow-private-jira", action="store_true", default=False, help="Permit RFC 1918 / ULA private HTTPS Jira endpoints (loopback and IMDS remain blocked).")
+    jira_init_p.add_argument("--json", dest="json_output", action="store_true", default=False, help="Emit configuration result as JSON.")
+
+    jira_owners_p = jira_subparsers.add_parser(
+        "owners",
+        help="Import plain owners.csv spreadsheets or export unified owner routing rules.",
+        formatter_class=_OctalAwareDefaultsHelpFormatter,
+        allow_abbrev=False,
+    )
+    _add_common_runtime_options(jira_owners_p, suppress_defaults=True)
+    jira_owners_p.add_argument("owners_action", choices=["import", "export"], help="Owner routing action: import or export.")
+    jira_owners_p.add_argument("csv_path", nargs="?", default=None, metavar="CSV", help="Path to owners.csv file (required for 'import').")
+    jira_owners_p.add_argument("--db", default=".vpp.db", metavar="PATH", help="DuckDB workspace database path.")
+    jira_owners_p.add_argument("--format", choices=["csv", "yaml"], default="csv", help="Export format for 'vpp jira owners export' (csv or assets.d yaml).")
+    jira_owners_p.add_argument("-o", "--output", default=None, metavar="PATH", help="Output file path for 'vpp jira owners export' (default: stdout).")
+    jira_owners_p.add_argument("--json", dest="json_output", action="store_true", default=False, help="Emit import/export summary as JSON.")
+
+    jira_push_p = jira_subparsers.add_parser(
+        "push",
+        help="Idempotently sync RemediationHandoff@1.0 actions and verification diffs to Jira.",
+        formatter_class=_OctalAwareDefaultsHelpFormatter,
+        allow_abbrev=False,
+    )
+    _add_common_runtime_options(jira_push_p, suppress_defaults=True)
+    jira_push_p.add_argument("--db", default=".vpp.db", metavar="PATH", help="DuckDB workspace database path.")
+    jira_push_p.add_argument("--run-id", default=None, metavar="ID", help="Target run_id (defaults to latest populated run).")
+    jira_push_p.add_argument("--assets", default=None, metavar="PATH", help="Optional assets.yaml or assets.d/ directory to sync assets_d Jira routing rules.")
+    jira_push_p.add_argument("--yes", action="store_true", default=False, help="Skip interactive confirmation prompt (required in non-TTY CI unless --dry-run).")
+    jira_push_p.add_argument("--dry-run", action="store_true", default=False, help="Plan Jira sync read-only without creating, updating, or transitioning issues.")
+    jira_push_p.add_argument("--handoff", default=None, metavar="PATH", help="Optional explicit RemediationHandoff@1.0 JSON file.")
+    jira_push_p.add_argument("--verify-diff", default=None, metavar="PATH", help="Optional verification diff JSON produced by `vpp diff --verify-handoff --output-json <PATH>`.")
+    jira_push_p.add_argument("--max-create", type=int, default=None, metavar="N", help="Override circuit breaker limit for new Jira issue creations (1..500).")
+    jira_push_p.add_argument("--no-reopen", action="store_true", default=False, help="Disable automatic reopening of Done tickets whose findings remain active.")
+    jira_push_p.add_argument("--no-auto-close", action="store_true", default=False, help="Disable automatic closing of tickets confirmed remediated by verification diff.")
+    jira_push_p.add_argument("--receipt-out", default=None, metavar="PATH", help="Write auditable SHA-256 Jira sync receipt JSON file (0o600).")
+    jira_push_p.add_argument("--offline", action=argparse.BooleanOptionalAction, default=False, help="Enforce strict zero-egress offline mode (fails closed).")
+    jira_push_p.add_argument("--allow-private-jira", action="store_true", default=False, help="Permit RFC 1918 / ULA private HTTPS Jira endpoints (loopback and IMDS remain blocked).")
+    jira_push_p.add_argument("--json", dest="json_output", action="store_true", default=False, help="Emit sync plan or receipt summary as JSON.")
+
     return parser, {
         "scan": scan_p,
         "demo": demo_p,
@@ -1529,6 +1606,7 @@ def build_parser(prog: str = "vpp") -> tuple[argparse.ArgumentParser, dict[str, 
         "triage": triage_p,
         "init": init_p,
         "config": config_p,
+        "jira": jira_p,
     }
 
 
@@ -1681,14 +1759,13 @@ def _collect_explicit_cli_dests(
     chosen_subp = subparsers_map.get(str(cmd or ""))
     if chosen_subp is not None:
         opt_actions.update(getattr(chosen_subp, "_option_string_actions", {}))
-        if cmd == "triage":
-            t_act = getattr(parsed_args, "triage_action", None)
-            if t_act:
-                for act in chosen_subp._actions:
-                    if isinstance(act, argparse._SubParsersAction):
-                        nested = (act.choices or {}).get(str(t_act))
-                        if isinstance(nested, argparse.ArgumentParser):
-                            opt_actions.update(getattr(nested, "_option_string_actions", {}))
+        for act in chosen_subp._actions:
+            if isinstance(act, argparse._SubParsersAction):
+                nested_val = getattr(parsed_args, act.dest, None) if act.dest else None
+                if nested_val:
+                    nested = (act.choices or {}).get(str(nested_val))
+                    if isinstance(nested, argparse.ArgumentParser):
+                        opt_actions.update(getattr(nested, "_option_string_actions", {}))
 
     explicit: set[str] = set()
     i = 0
@@ -1856,7 +1933,7 @@ def _apply_workspace_config_defaults(args: argparse.Namespace) -> None:
 
     if workspace_cfg is not None:
         if workspace_cfg.db is not None and "db" not in explicit:
-            if cmd in ("scan", "diff", "export", "ui", "gui", "ml", "mcp", "assets", "simulate"):
+            if cmd in ("scan", "diff", "export", "ui", "gui", "ml", "mcp", "assets", "simulate", "jira"):
                 args.db = str(workspace_cfg.db)
                 applied_toml_keys.add("db")
             elif cmd == "triage":
@@ -1884,7 +1961,7 @@ def _apply_workspace_config_defaults(args: argparse.Namespace) -> None:
                     applied_toml_keys.add("db")
 
         if workspace_cfg.assets is not None and "assets" not in explicit:
-            if cmd in ("scan", "diff", "ui", "gui", "export", "mcp", "assets"):
+            if cmd in ("scan", "diff", "ui", "gui", "export", "mcp", "assets", "jira"):
                 args.assets = workspace_cfg.assets
                 applied_toml_keys.add("assets")
 
@@ -1916,7 +1993,7 @@ def _apply_workspace_config_defaults(args: argparse.Namespace) -> None:
                 applied_toml_keys.add("ml_mode")
 
         if workspace_cfg.offline is not None and "offline" not in explicit:
-            if cmd in ("scan", "diff", "export", "intel"):
+            if cmd in ("scan", "diff", "export", "intel", "gui", "jira"):
                 args.offline = bool(workspace_cfg.offline)
                 applied_toml_keys.add("offline")
 
@@ -2362,5 +2439,34 @@ def get_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                 ("intel_cache_dir", "--intel-cache-dir"),
             ):
                 _validate_non_empty_cli_path(init_subp, attr_name, flag_name)
+    elif args.command == "jira":
+        if not getattr(args, "debug_path_policy", False):
+            jira_subp = subparsers_map["jira"]
+            j_act = getattr(args, "jira_action", None)
+            _validate_non_empty_cli_path(jira_subp, "db", "--db")
+            if j_act == "owners":
+                if getattr(args, "owners_action", None) == "import":
+                    _validate_non_empty_cli_path(jira_subp, "csv_path", "csv_path")
+                    if not getattr(args, "csv_path", None):
+                        jira_subp.error("the following argument is required for 'jira owners import': CSV")
+                else:
+                    _validate_non_empty_cli_path(jira_subp, "output", "--output")
+            elif j_act == "push":
+                for attr_name, flag_name in (
+                    ("handoff", "--handoff"),
+                    ("verify_diff", "--verify-diff"),
+                    ("receipt_out", "--receipt-out"),
+                    ("assets", "--assets"),
+                ):
+                    _validate_non_empty_cli_path(jira_subp, attr_name, flag_name)
+                if getattr(args, "max_create", None) is not None and (
+                    args.max_create < 1 or args.max_create > 500
+                ):
+                    jira_subp.error("--max-create must be between 1 and 500.")
+            elif j_act == "init":
+                if getattr(args, "max_create", None) is not None and (
+                    args.max_create < 1 or args.max_create > 500
+                ):
+                    jira_subp.error("--max-create must be between 1 and 500.")
 
     return args

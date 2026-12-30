@@ -274,6 +274,8 @@ def run_gui_command(args: Any) -> int:
         enforce_root_write=bool(getattr(args, "enforce_root_write", True)),
         workspace_config=ws_cfg,
         workspace_config_path=ws_cfg_path,
+        offline=bool(getattr(args, "offline", False)),
+        allow_private_jira=bool(getattr(args, "allow_private_jira", False)),
     )
     serve_kwargs: Dict[str, Any] = {
         "host": host,

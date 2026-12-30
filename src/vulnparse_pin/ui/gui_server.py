@@ -104,6 +104,12 @@ from vulnparse_pin.mcp.tools import (
     _resolve_run_id,
 )
 from vulnparse_pin.mcp.ui_app import render_workbench_html
+from vulnparse_pin.integrations.jira.validators import (
+    JiraCircuitBreakerError,
+    JiraError,
+    JiraOfflineError,
+)
+from vulnparse_pin.ui.gui_jira_handlers import GuiJiraHandlersMixin
 from vulnparse_pin.ui.gui_triage_handlers import GuiTriageHandlersMixin
 from vulnparse_pin.storage.db import (
     _check_no_symlinks_or_loops,
@@ -170,6 +176,10 @@ _MUTATING_RPC_METHODS: FrozenSet[str] = frozenset({
     "gui_create_triage_plan",
     "gui_pack_triage_evidence",
     "gui_verify_triage_bundle",
+    "gui_jira_config",
+    "gui_jira_owners_import",
+    "gui_jira_preview",
+    "gui_jira_push",
 })
 
 _GUI_EXPORT_FORMATS: Dict[str, Tuple[str, str]] = {
@@ -185,7 +195,7 @@ _GUI_EXPORT_FORMATS: Dict[str, Tuple[str, str]] = {
 }
 
 _GUI_CSP_HEADER = (
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; "
     "img-src data:; connect-src 'self'; frame-ancestors 'none'; "
     "base-uri 'none'; form-action 'none'; object-src 'none'"
 )
@@ -210,6 +220,8 @@ class GuiServerConfig:
     enforce_root_write: bool = True
     workspace_config: Optional[Any] = None
     workspace_config_path: Optional[Path] = None
+    offline: bool = False
+    allow_private_jira: bool = False
 
 
 def _safe_display_basename(path_val: Optional[Path | str]) -> Optional[str]:
@@ -1397,11 +1409,12 @@ def _render_simulator_html_fallback(db: Any, run_id: str) -> str:
     )
 
 
-class VppGuiApp(GuiTriageHandlersMixin):
+class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin):
     """Backend dispatcher for the local VulnParse-Pin GUI workbench."""
 
     def __init__(self, config: GuiServerConfig) -> None:
         self.config = config
+        self._init_jira_cache()
         if config.template_dir is not None:
             raw_tpl = Path(config.template_dir).expanduser()
             if config.forbid_symlinks_read:
@@ -1521,6 +1534,22 @@ class VppGuiApp(GuiTriageHandlersMixin):
             if not self.config.allow_write:
                 raise PermissionError("Write operation 'gui_promote_shadow_asset' requires --allow-write.")
             return self._handle_promote_shadow_asset(args)
+        if name == "gui_jira_status":
+            return self._handle_jira_status(args)
+        if name == "gui_jira_preview":
+            return self._handle_jira_preview(args)
+        if name == "gui_jira_config":
+            if not self.config.allow_write:
+                raise PermissionError("Write operation 'gui_jira_config' requires --allow-write.")
+            return self._handle_jira_config(args)
+        if name == "gui_jira_owners_import":
+            if not self.config.allow_write:
+                raise PermissionError("Write operation 'gui_jira_owners_import' requires --allow-write.")
+            return self._handle_jira_owners_import(args)
+        if name == "gui_jira_push":
+            if not self.config.allow_write:
+                raise PermissionError("Write operation 'gui_jira_push' requires --allow-write.")
+            return self._handle_jira_push(args)
 
         raise ValueError(f"Unknown GUI RPC method: '{name}'.")
 
@@ -3726,11 +3755,128 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
                 initial_run_id=cfg.run_id,
                 db_display=db_display,
                 config_display=config_display,
+                offline=bool(cfg.offline),
             )
             self._send_bytes(
                 int(HTTPStatus.OK),
                 "text/html; charset=utf-8",
                 doc.encode("utf-8"),
+                extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+            )
+            return
+
+        if req_path == "/assets/vpp-jira.js":
+            try:
+                from importlib import resources as _il_resources
+
+                js_bytes = (
+                    _il_resources.files("vulnparse_pin.ui.assets")
+                    .joinpath("vpp-jira.js")
+                    .read_bytes()
+                )
+            except Exception:
+                self._send_http_error(HTTPStatus.NOT_FOUND, "Not Found: /assets/vpp-jira.js")
+                return
+            self._send_bytes(
+                int(HTTPStatus.OK),
+                "application/javascript; charset=utf-8",
+                js_bytes,
+                extra_headers={
+                    "Content-Security-Policy": _GUI_CSP_HEADER,
+                },
+            )
+            return
+
+        if req_path == "/api/jira/status":
+            parsed_url = urlsplit(self.path)
+            qs = parse_qs(parsed_url.query, keep_blank_values=True)
+            unknown_qs = set(qs.keys()) - {"run_id", "include_metadata", "refresh"}
+            if unknown_qs:
+                self._send_http_error(
+                    HTTPStatus.BAD_REQUEST,
+                    f"Bad Request: unsupported query parameter(s): {', '.join(sorted(unknown_qs))}.",
+                )
+                return
+            rpc_params: Dict[str, Any] = {}
+            raw_run_vals = qs.get("run_id")
+            if raw_run_vals is not None:
+                if len(raw_run_vals) != 1:
+                    self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: duplicate run_id query parameter.")
+                    return
+                rid_val = str(raw_run_vals[0]).strip()
+                if not rid_val or "\x00" in rid_val or len(rid_val) > 256:
+                    self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: invalid run_id query parameter.")
+                    return
+                rpc_params["run_id"] = rid_val
+            for bool_param in ("include_metadata", "refresh"):
+                vals = qs.get(bool_param)
+                if vals is not None:
+                    if len(vals) != 1:
+                        self._send_http_error(HTTPStatus.BAD_REQUEST, f"Bad Request: duplicate {bool_param} query parameter.")
+                        return
+                    norm_bool = str(vals[0]).strip().lower()
+                    if norm_bool in ("1", "true", "yes"):
+                        rpc_params[bool_param] = True
+                    elif norm_bool in ("0", "false", "no"):
+                        rpc_params[bool_param] = False
+                    else:
+                        self._send_http_error(
+                            HTTPStatus.BAD_REQUEST,
+                            f"Bad Request: invalid boolean value for {bool_param} query parameter.",
+                        )
+                        return
+            if rpc_params.get("refresh"):
+                ok_csrf, csrf_val = self._check_single_header("X-VPP-CSRF")
+                if not ok_csrf:
+                    self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: duplicate X-VPP-CSRF header.")
+                    return
+                expected_csrf: str = getattr(self.server, "csrf_token")
+                if not csrf_val or not hmac.compare_digest(
+                    str(csrf_val).strip().encode("utf-8"),
+                    expected_csrf.encode("utf-8"),
+                ):
+                    self._send_http_error(
+                        HTTPStatus.FORBIDDEN,
+                        "Forbidden: refresh=1 requires a valid X-VPP-CSRF token.",
+                    )
+                    return
+            try:
+                payload = gui_app.dispatch("gui_jira_status", rpc_params)
+            except (PermissionError, FilePermissionError, ToolDisabledError, JiraOfflineError) as exc:
+                self._send_json_obj(
+                    int(HTTPStatus.FORBIDDEN),
+                    {
+                        "ok": False,
+                        "error": _redact_http_error_message(
+                            str(exc), config=cfg, pfh=gui_app.pfh
+                        ),
+                    },
+                    extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+                )
+                return
+            except (ValueError, FilePathError, FileNotFoundError, VppError) as exc:
+                self._send_json_obj(
+                    int(HTTPStatus.BAD_REQUEST),
+                    {
+                        "ok": False,
+                        "error": _redact_http_error_message(
+                            str(exc), config=cfg, pfh=gui_app.pfh
+                        ),
+                    },
+                    extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+                )
+                return
+            except Exception as exc:
+                _GUI_LOGGER.error("GET /api/jira/status failed: %s", type(exc).__name__)
+                self._send_json_obj(
+                    int(HTTPStatus.INTERNAL_SERVER_ERROR),
+                    {"ok": False, "error": "Failed to load Jira status."},
+                    extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+                )
+                return
+            self._send_json_obj(
+                int(HTTPStatus.OK),
+                {"ok": True, **payload},
                 extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
             )
             return
@@ -3837,6 +3983,10 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
             "/api/triage/plan": "gui_create_triage_plan",
             "/api/triage/pack": "gui_pack_triage_evidence",
             "/api/triage/verify": "gui_verify_triage_bundle",
+            "/api/jira/config": "gui_jira_config",
+            "/api/jira/owners/import": "gui_jira_owners_import",
+            "/api/jira/preview": "gui_jira_preview",
+            "/api/jira/push": "gui_jira_push",
         }
         if req_path != "/api/rpc" and req_path not in rest_route_method_map:
             self._send_http_error(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {req_path}")
@@ -4010,33 +4160,58 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
                 extra_headers=conflict_headers,
             )
             return
-        except (PermissionError, FilePermissionError, ToolDisabledError) as exc:
+        except JiraCircuitBreakerError as exc:
+            redacted_diag = _redact_http_error_payload(
+                exc.diagnostic.to_dict() if exc.diagnostic is not None else {},
+                config=gui_app.config,
+                pfh=gui_app.pfh,
+            )
             self._send_json_obj(
-                int(HTTPStatus.FORBIDDEN),
+                int(HTTPStatus.CONFLICT),
                 {
                     "ok": False,
                     "error": _redact_http_error_message(
                         str(exc), config=gui_app.config, pfh=gui_app.pfh
                     ),
+                    "planned_creates": exc.planned_creates,
+                    "max_create": exc.max_create,
+                    "diagnostic": redacted_diag,
                 },
             )
+            return
+        except (PermissionError, FilePermissionError, ToolDisabledError, JiraOfflineError) as exc:
+            err_body: Dict[str, Any] = {
+                "ok": False,
+                "error": _redact_http_error_message(
+                    str(exc), config=gui_app.config, pfh=gui_app.pfh
+                ),
+            }
+            if isinstance(exc, JiraOfflineError) and exc.diagnostic is not None:
+                err_body["diagnostic"] = _redact_http_error_payload(
+                    exc.diagnostic.to_dict(), config=gui_app.config, pfh=gui_app.pfh
+                )
+            self._send_json_obj(int(HTTPStatus.FORBIDDEN), err_body)
             return
         except (
             ValueError,
             FilePathError,
             FileNotFoundError,
+            JiraError,
             VppError,
             YAMLError,
         ) as exc:
-            self._send_json_obj(
-                int(HTTPStatus.BAD_REQUEST),
-                {
-                    "ok": False,
-                    "error": _redact_http_error_message(
-                        str(exc), config=gui_app.config, pfh=gui_app.pfh
-                    ),
-                },
-            )
+            err_body = {
+                "ok": False,
+                "error": _redact_http_error_message(
+                    str(exc), config=gui_app.config, pfh=gui_app.pfh
+                ),
+            }
+            diag_obj = getattr(exc, "diagnostic", None)
+            if diag_obj is not None and hasattr(diag_obj, "to_dict"):
+                err_body["diagnostic"] = _redact_http_error_payload(
+                    diag_obj.to_dict(), config=gui_app.config, pfh=gui_app.pfh
+                )
+            self._send_json_obj(int(HTTPStatus.BAD_REQUEST), err_body)
             return
         except Exception as exc:
             _GUI_LOGGER.exception("Unexpected internal error executing GUI RPC '%s': %s", method_name, exc)

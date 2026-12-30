@@ -4,6 +4,30 @@ This guide explains how to upgrade to **v2.2.1** from **`v2.2.0`**, **`v2.1.2`**
 
 ---
 
+## Upcoming v2.3 Workspace Changes (Unreleased Preview)
+
+> [!NOTE]
+> **`v2.2.1` remains the current tagged release.** The additive Jira handoff capabilities below are implemented in the current workspace for the upcoming `v2.3` release and require no manual migration of existing `.vpp.db` files, `vpp.toml`, or YAML configs.
+
+1. **Additive, Idempotent DuckDB Migration (`17 -> 20` Tables):** Opening an existing `v2.2.x` `.vpp.db` workspace in writable mode automatically runs `ensure_v21_schema()` (`src/vulnparse_pin/storage/repositories.py`), idempotently creating three tables:
+   - `jira_config` (workspace-scoped, single-row `id = 1`) — non-secret Jira connection and workflow preferences (`base_url`, `user_email`, `auth_mode`, `default_project`, `default_issue_type`, `reopen_status`, `close_status`, `max_create`, `auto_reopen`, `auto_close`; zero API tokens stored)
+   - `owner_routing` (workspace-scoped) — unified owner-routing rules compiling `assets.d/` YAML tags, `owners.csv`, and GUI "Remember Owner" edits
+   - `jira_sync_receipts` (run-scoped) — SHA-256-stamped audit receipts paired with `JIRA_HANDOFF_SYNCED` ledger events
+   Read-only commands remain safe against unmigrated 17-table `.vpp.db` files without mutating them.
+2. **Optional `[jira]` Extra (Zero New Mandatory Dependencies):** Install `pip install "vulnparse-pin[jira]"` to add `keyring>=25.0.0` for OS keyring secret storage. Without that extra, run with `--auth-mode env` and `JIRA_API_TOKEN` in your environment.
+3. **New Subcommand & Opt-In Flags:** Adds `vpp jira` (`init`, `owners import|export`, `push`), `vpp gui --offline` / `--allow-private-jira`, and `vpp.toml` support for `db`, `assets`, and `offline` on `jira` (plus `offline` on `gui`). Privileged `jira`, `jira_*`, and `allow_private*` keys remain rejected inside `vpp.toml`.
+
+```bash
+# Optional: enable OS keyring support for Jira tokens
+pip install "vulnparse-pin[jira]"
+
+# Configure Jira and preview sync read-only (zero tickets created)
+vpp jira init
+vpp jira push --dry-run
+```
+
+---
+
 ## Upgrading from v2.2.0 to v2.2.1
 
 `v2.2.1` is a drop-in, backward-compatible patch release focused on day-2 workspace ergonomics, clearer recovery diagnostics, and repository coordinate updates. Existing `.vpp.db` workspaces, CLI scripts, `config.yaml`, `assets.yaml`/`assets.d/`, and `decisions.yaml`/`decisions.d/` files continue to work without changes.
@@ -137,7 +161,7 @@ vpp demo --no-ui
    - `vpp assets` — Compiles CMDB/cloud/Nmap exports into `assets.yaml`, audits `.vpp.db` coverage drift, or bootstraps Shadow-IT stubs (`compile`, `audit`, `bootstrap`).
    - `vpp simulate` — Runs read-only counterfactual `Remediation@1.0` what-if simulations and exports client-shareable reports.
 2. **Automatic DuckDB Workspace Migration (12 -> 14 Tables):** Opening an existing `v2.0.x` `.vpp.db` workspace in read-write mode automatically runs `ensure_v21_schema()` (`src/vulnparse_pin/storage/repositories.py`). This idempotently adds `remediation_actions` and `remediation_action_findings` (bringing the workspace to **14 tables**), plus the v2.1.0 columns on `enrichment_snapshots` (EPSS velocity and Pre-KEV signals) and `aci_signals` (ML capability predictions and attributions). Read-only inspection commands (`vpp gui`, `vpp simulate`, `vpp mcp` without `--allow-write`) remain compatible with unmigrated `v2.0.x` databases.
-3. **Zero New Mandatory Dependencies:** Core installation size and required packages stay unchanged. `vpp gui` runs directly on the core install with zero external JavaScript/CSS CDNs thanks to PEP 562 lazy loading in `src/vulnparse_pin/ui/__init__.py` (so `vpp ui` still uses `[ui]` only when launched). Optional extras in `pyproject.toml` are `[ui]`, `[mcp]`, `[ml]` (`onnxruntime`), `[ml-train]` (`scikit-learn`), `[sbom]`, and `[dev]`.
+3. **Zero New Mandatory Dependencies:** Core installation size and required packages stay unchanged. `vpp gui` runs directly on the core install with zero external JavaScript/CSS CDNs thanks to PEP 562 lazy loading in `src/vulnparse_pin/ui/__init__.py` (so `vpp ui` still uses `[ui]` only when launched). Optional extras in `pyproject.toml` are `[ui]`, `[mcp]`, `[ml]` (`onnxruntime`), `[ml-train]` (`scikit-learn`), `[sbom]`, and `[dev]` (with `[jira]` / `keyring>=25.0.0` added for upcoming `v2.3` Jira handoff).
 4. **Safe-by-Default `ml.mode: shadow`:** `v2.1.0` defaults `ml.mode` to `shadow`. It computes and records explainable `ACI@3.0` capability predictions, Pre-KEV early-warning scores, and feature attributions in DuckDB and `RunManifest` (`ml_governance`) without changing `Scoring@3.0` numerical scores unless you explicitly opt into `ml.mode: active` (or pass `--ml-mode active` on `vpp scan` / `vpp demo`).
 5. **`Remediation@1.0` Minimum Patch Sets & New Exports:** `vpp scan` and `vpp demo` automatically group active findings into ranked remediation actions. `vpp export --format` adds `remediation-json`, `remediation-md`, and `simulator-html`, and `vpp simulate` supports `--output-html`, `--output-md`, and `--output-json`.
 6. **Pre-KEV CI Gate:** `vpp diff` now accepts `--fail-on pre-kev` to fail CI builds (exit code `2`) when newly detected or re-enriched CVEs trigger Pre-KEV breakout warnings.

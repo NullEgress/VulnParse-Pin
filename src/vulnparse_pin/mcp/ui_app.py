@@ -37,7 +37,7 @@ _CSP_STRICT_OFFLINE = (
     "img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
 )
 _CSP_LOOPBACK = (
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; "
     "img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
 )
 
@@ -2643,12 +2643,16 @@ _WORKBENCH_JS_SOURCE = """
     if (filtered.length === 0) {
       listNode.appendChild(el("div", "vpp-empty", "No Remediation@1.0 actions match the active filter."));
       renderHandoffBuilder();
+      if (typeof window.__vppJiraOnRender === "function") {
+        window.__vppJiraOnRender(state);
+      }
       return;
     }
 
     for (var i = 0; i < filtered.length; i += 1) {
       (function (act) {
         var row = el("div", "vpp-row");
+        row.setAttribute("data-action-id", String(act.action_id || ""));
         var top = el("div", "vpp-row-top");
         var lbl = el("label", "vpp-row-label");
         var cb = el("input");
@@ -2686,6 +2690,7 @@ _WORKBENCH_JS_SOURCE = """
       })(filtered[i]);
     }
     renderHandoffBuilder();
+    if (window.__vppJiraOnRender) { window.__vppJiraOnRender(state); }
   }
 
   function buildHandoffRequestParams() {
@@ -4765,6 +4770,7 @@ def render_workbench_html(
     initial_run_id: Optional[str] = None,
     db_display: Optional[str] = None,
     config_display: Optional[str] = None,
+    offline: bool = False,
 ) -> str:
     """Return self-contained zero-CDN 8-tab HTML workbench document (< 200 KB in default MCP mode)."""
     norm_mode = str(mode or "mcp").strip().lower()
@@ -4792,6 +4798,7 @@ def render_workbench_html(
         meta_lines.append('<meta name="vpp-gui-mode" content="loopback">')
         meta_lines.append(f'<meta name="vpp-csrf" content="{safe_csrf}">')
         meta_lines.append(f'<meta name="vpp-allow-write" content="{"true" if allow_write else "false"}">')
+        meta_lines.append(f'<meta name="vpp-offline" content="{"true" if offline else "false"}">')
         if safe_initial_run:
             meta_lines.append(f'<meta name="vpp-initial-run" content="{safe_initial_run}">')
     elif norm_mode == "static-simulator":
@@ -5207,6 +5214,7 @@ def render_workbench_html(
             "</main>\n"
         ).splitlines()
     )
+    jira_script_tag = '<script src="/assets/vpp-jira.js" defer></script>\n' if norm_mode == "loopback" else ""
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'
@@ -5219,6 +5227,7 @@ def render_workbench_html(
         f"{body_html}\n"
         f"{snapshot_block}"
         f"<script>{script_body}</script>\n"
+        f"{jira_script_tag}"
         "</body>\n"
         "</html>\n"
     )

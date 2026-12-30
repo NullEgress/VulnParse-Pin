@@ -2445,14 +2445,18 @@ def test_p3_bnd_render_workbench_html_all_4_modes_invariants_js_and_static_contr
             def __init__(self) -> None:
                 super().__init__(convert_charrefs=False)
                 self._capture = False
+                self._current_src: Optional[str] = None
                 self._buf: List[str] = []
                 self.blocks: List[str] = []
+                self.external_srcs: List[str] = []
+                self.external_bodies: List[str] = []
 
             def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
                 if tag.lower() == "script":
                     attr_map = {k.lower(): (v or "") for k, v in attrs}
                     if attr_map.get("type", "").strip().lower() != "application/json":
                         self._capture = True
+                        self._current_src = attr_map.get("src") or None
                         self._buf = []
 
             def handle_data(self, data: str) -> None:
@@ -2461,8 +2465,14 @@ def test_p3_bnd_render_workbench_html_all_4_modes_invariants_js_and_static_contr
 
             def handle_endtag(self, tag: str) -> None:
                 if tag.lower() == "script" and self._capture:
-                    self.blocks.append("".join(self._buf))
+                    body = "".join(self._buf)
+                    if self._current_src is not None:
+                        self.external_srcs.append(self._current_src)
+                        self.external_bodies.append(body)
+                    else:
+                        self.blocks.append(body)
                     self._capture = False
+                    self._current_src = None
                     self._buf = []
 
         _parser = _InlineJsParser()
@@ -2470,6 +2480,11 @@ def test_p3_bnd_render_workbench_html_all_4_modes_invariants_js_and_static_contr
         _parser.close()
         js_blocks = _parser.blocks
         assert len(js_blocks) == 1, f"{label} should contain exactly 1 executable inline script"
+        if label.startswith("loopback"):
+            assert _parser.external_srcs == ["/assets/vpp-jira.js"], f"{label} must only load same-origin /assets/vpp-jira.js"
+            assert _parser.external_bodies == [""], f"{label} external script tag must have empty inline body"
+        else:
+            assert _parser.external_srcs == [], f"{label} must contain zero external script tags"
         script_body = js_blocks[0]
         assert "</script" not in script_body.lower()
         assert script_body.strip().startswith("(function () {")
