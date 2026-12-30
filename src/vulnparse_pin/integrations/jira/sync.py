@@ -287,6 +287,49 @@ def _load_asset_descriptors_map(db: Any, run_id: str) -> Dict[str, AssetDescript
                 parsed = json.loads(str(row[7]))
                 if isinstance(parsed, list):
                     env_tags = tuple(str(x).strip() for x in parsed if str(x).strip())
+                elif isinstance(parsed, dict):
+                    tags_acc: List[str] = []
+                    _falsy_str_vals = frozenset({"", "false", "0", "no"})
+
+                    def _emit_kv_tag(k_raw: Any, v_raw: Any) -> None:
+                        k_s = str(k_raw).strip()
+                        if not k_s or v_raw is None:
+                            return
+                        if isinstance(v_raw, bool):
+                            if v_raw:
+                                tags_acc.append(k_s)
+                            tags_acc.append(f"{k_s}={'true' if v_raw else 'false'}")
+                        elif isinstance(v_raw, list):
+                            tags_acc.extend(
+                                str(x).strip() for x in v_raw if x is not None and str(x).strip()
+                            )
+                        elif isinstance(v_raw, (str, int, float)):
+                            v_s = str(v_raw).strip()
+                            if v_s.lower() not in _falsy_str_vals:
+                                tags_acc.append(k_s)
+                            if v_s:
+                                tags_acc.append(f"{k_s}={v_s}")
+
+                    raw_env = parsed.get("env")
+                    if isinstance(raw_env, list):
+                        tags_acc.extend(
+                            str(x).strip() for x in raw_env if x is not None and str(x).strip()
+                        )
+                    elif isinstance(raw_env, str) and raw_env.strip():
+                        tags_acc.append(raw_env.strip())
+                    raw_tags = parsed.get("tags")
+                    if isinstance(raw_tags, dict):
+                        for tk, tv in raw_tags.items():
+                            _emit_kv_tag(tk, tv)
+                    elif isinstance(raw_tags, list):
+                        tags_acc.extend(
+                            str(x).strip() for x in raw_tags if x is not None and str(x).strip()
+                        )
+                    for tk, tv in parsed.items():
+                        if tk in ("env", "tags"):
+                            continue
+                        _emit_kv_tag(tk, tv)
+                    env_tags = tuple(dict.fromkeys(tags_acc))
             except Exception:
                 env_tags = ()
         display = hostname or image_repo or target_uri or ip_addr or canon or asset_id

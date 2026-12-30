@@ -7,15 +7,23 @@ This guide explains how to upgrade to **v2.2.1** from **`v2.2.0`**, **`v2.1.2`**
 ## Upcoming v2.3 Workspace Changes (Unreleased Preview)
 
 > [!NOTE]
-> **`v2.2.1` remains the current tagged release.** The additive Jira handoff capabilities below are implemented in the current workspace for the upcoming `v2.3` release and require no manual migration of existing `.vpp.db` files, `vpp.toml`, or YAML configs.
+> **`v2.2.1` remains the current tagged release.** The additive Jira handoff and Phase 2 GUI workflow overlay capabilities below are implemented in the current workspace for the upcoming `v2.3` release and require no manual migration of existing `.vpp.db` files, `vpp.toml`, or YAML configs.
 
-1. **Additive, Idempotent DuckDB Migration (`17 -> 20` Tables):** Opening an existing `v2.2.x` `.vpp.db` workspace in writable mode automatically runs `ensure_v21_schema()` (`src/vulnparse_pin/storage/repositories.py`), idempotently creating three tables:
+1. **Additive, Idempotent DuckDB Migration (`17 -> 21` Tables):** Opening an existing `v2.2.x` `.vpp.db` workspace in writable mode automatically runs `ensure_v21_schema()` (`src/vulnparse_pin/storage/repositories.py`), idempotently creating four tables:
    - `jira_config` (workspace-scoped, single-row `id = 1`) — non-secret Jira connection and workflow preferences (`base_url`, `user_email`, `auth_mode`, `default_project`, `default_issue_type`, `reopen_status`, `close_status`, `max_create`, `auto_reopen`, `auto_close`; zero API tokens stored)
    - `owner_routing` (workspace-scoped) — unified owner-routing rules compiling `assets.d/` YAML tags, `owners.csv`, and GUI "Remember Owner" edits
    - `jira_sync_receipts` (run-scoped) — SHA-256-stamped audit receipts paired with `JIRA_HANDOFF_SYNCED` ledger events
-   Read-only commands remain safe against unmigrated 17-table `.vpp.db` files without mutating them.
+   - `gui_decisions` (workspace-scoped) — GUI Dismiss (OpenVEX `not_affected`) and Snooze decisions recorded from the browser workbench
+   Read-only commands (including `vpp export --format audit-packet` and read-only `vpp gui`) remain safe against unmigrated 17-table `.vpp.db` files without mutating them.
 2. **Optional `[jira]` Extra (Zero New Mandatory Dependencies):** Install `pip install "vulnparse-pin[jira]"` to add `keyring>=25.0.0` for OS keyring secret storage. Without that extra, run with `--auth-mode env` and `JIRA_API_TOKEN` in your environment.
-3. **New Subcommand & Opt-In Flags:** Adds `vpp jira` (`init`, `owners import|export`, `push`), `vpp gui --offline` / `--allow-private-jira`, and `vpp.toml` support for `db`, `assets`, and `offline` on `jira` (plus `offline` on `gui`). Privileged `jira`, `jira_*`, and `allow_private*` keys remain rejected inside `vpp.toml`.
+3. **New Subcommand, Export Format & Opt-In Flags:** Adds `vpp jira` (`init`, `owners import|export`, `push`), `vpp export --format audit-packet` (also accepted as `default_export_format = "audit-packet"` in `vpp.toml` for a print-ready, script-free offline HTML5 auditor and executive packet), `vpp gui --offline` / `--allow-private-jira`, and `vpp.toml` support for `db`, `assets`, and `offline` on `jira` (plus `offline` on `gui`). Privileged `jira`, `jira_*`, and `allow_private*` keys remain rejected inside `vpp.toml`.
+4. **Six Phase 2 GUI Workflow Overlays (`vpp gui`):**
+   - **Dismiss / Snooze Drawer & Exports:** Record OpenVEX `not_affected` dismissals or time-bounded snoozes (with CISA KEV and BOD 26-04 3-day guardrails intact) and export decisions as GitOps YAML or OpenVEX.
+   - **Drag-and-Drop "Drop & Diff":** Drop scanner files directly into the browser workbench (with `--allow-write`) for size-bounded, offline ingestion using your existing local intel caches and an automatic diff summary against the previous run.
+   - **Sticky Sprint Budget Simulator Bar:** As you select patch groups, updates live counters (`Sprint Patches`, `KEVs Eliminated`, `Findings Collapsed`, `Risk Reduction`) and provides a one-click **Send Selected Sprint to Jira** button.
+   - **Unassigned Assets Triage Pill & Bulk-Assign Modal:** Review hosts missing an owner and assign routing rules in bulk without leaving the browser.
+   - **Zombie-Ticket Reconciliation Banner:** Surface Jira tickets marked Done whose underlying CVEs are still active, and trigger targeted `REOPEN`-only transitions when online with `--allow-write`.
+   - **Auditor & Exec Packet Export:** Download the same self-contained, script-free `audit-packet` HTML5 report directly from `vpp gui`.
 
 ```bash
 # Optional: enable OS keyring support for Jira tokens
@@ -24,6 +32,9 @@ pip install "vulnparse-pin[jira]"
 # Configure Jira and preview sync read-only (zero tickets created)
 vpp jira init
 vpp jira push --dry-run
+
+# Export a standalone, print-ready offline auditor & executive packet
+vpp export --db .vpp.db --format audit-packet -o audit_packet.html
 ```
 
 ---

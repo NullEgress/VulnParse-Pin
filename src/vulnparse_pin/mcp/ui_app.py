@@ -2646,6 +2646,9 @@ _WORKBENCH_JS_SOURCE = """
       if (typeof window.__vppJiraOnRender === "function") {
         window.__vppJiraOnRender(state);
       }
+      if (typeof window.__vppWorkflowsOnRender === "function") {
+        window.__vppWorkflowsOnRender(state);
+      }
       return;
     }
 
@@ -2691,6 +2694,7 @@ _WORKBENCH_JS_SOURCE = """
     }
     renderHandoffBuilder();
     if (window.__vppJiraOnRender) { window.__vppJiraOnRender(state); }
+    if (window.__vppWorkflowsOnRender) { window.__vppWorkflowsOnRender(state); }
   }
 
   function buildHandoffRequestParams() {
@@ -3174,6 +3178,7 @@ _WORKBENCH_JS_SOURCE = """
         }
       }
     }
+    if (window.__vppWorkflowsOnRender) { window.__vppWorkflowsOnRender(state); }
   }
 
   function renderAssets() {
@@ -3768,6 +3773,7 @@ _WORKBENCH_JS_SOURCE = """
     renderDiff();
     renderExports();
     renderTriageTab();
+    if (window.__vppWorkflowsOnRender) { window.__vppWorkflowsOnRender(state); }
     postRpcNotification("ui/notifications/size-changed", {
       height: document.documentElement.scrollHeight || 640
     });
@@ -4508,6 +4514,23 @@ _WORKBENCH_JS_SOURCE = """
       return;
     }
     if (state.mode === "loopback") {
+      window.__vppSwitchRun = function (rid) {
+        var reqSeq = ++state.loadSeq;
+        return callLoopbackRpc("gui_list_runs", {}).then(function (res) {
+          if (reqSeq !== state.loadSeq) {
+            return;
+          }
+          if (res) {
+            applyToolStructuredData(res, "gui_list_runs");
+          }
+          return loadLoopbackRunData(rid || state.runId);
+        }).catch(function () {
+          if (reqSeq !== state.loadSeq) {
+            return;
+          }
+          return loadLoopbackRunData(rid || state.runId);
+        });
+      };
       state.statusText = "Connecting to local vpp gui server...";
       renderStatus();
       callServerTool("gui_list_runs", {}).then(function () {
@@ -5214,7 +5237,12 @@ def render_workbench_html(
             "</main>\n"
         ).splitlines()
     )
-    jira_script_tag = '<script src="/assets/vpp-jira.js" defer></script>\n' if norm_mode == "loopback" else ""
+    jira_script_tag = (
+        '<script src="/assets/vpp-jira.js" defer></script>\n'
+        '<script src="/assets/vpp-workflows.js" defer></script>\n'
+        if norm_mode == "loopback"
+        else ""
+    )
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n'

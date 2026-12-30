@@ -243,13 +243,16 @@ vpp jira push --db .vpp.db --run-id wave1 \
 
 *(For RFC 1918 / ULA private HTTPS Jira Data Center endpoints, add `--allow-private-jira` on `vpp jira init`, `vpp jira push`, or `vpp gui`, and set `VPP_JIRA_CA_BUNDLE` if using a private CA. Auto-close is blocked automatically whenever a target asset is missing (`UNVERIFIED_ASSET_MISSING`) or BOD 26-04 3-day forensic triage lacks `CLEAN_NO_IOC_DETECTED` attestation.)*
 
-To manage tickets visually in the browser workbench instead of the CLI:
+To manage tickets and daily remediation workflows visually in the browser workbench instead of the CLI:
 
 ```bash
 vpp gui --db .vpp.db --assets assets.d/ --allow-write
 ```
 
-Select one or more patch groups, click **Send to Jira**, inspect the read-only sync preview and live ticket badges, optionally import `owners.csv` or keep **Remember owner assignments for future scans** enabled, and confirm the push.
+1. **Drop & Diff (Overlay #2):** Click **Drop & Diff Scan** (or drag up to `10` scan files—`.csv`, `.json`, `.jsonl`, `.nessus`, `.sarif`, `.xml`, max `50 MiB`/file and `100 MiB` total) to ingest a follow-up scan strictly offline and view the baseline delta banner.
+2. **Unassigned Assets Bulk Routing (Overlay #4):** Click the **`<N> Unassigned Hosts`** pill to group unowned hosts by subnet, prefix, or direct match and save reusable `gui_memory` owner rules in bulk.
+3. **Sprint Budget Simulator -> Jira (Overlay #3):** Check patch groups while watching live **Sprint Patches**, **KEVs Eliminated**, **Findings Collapsed**, and **Risk Reduction** totals, then click **Send Selected Sprint to Jira** to preview, optionally import `owners.csv`, and confirm the push.
+4. **Zombie-Ticket Reconciliation (Overlay #5):** If a Jira ticket marked `Done` reappears as active in the latest scan, review the alert banner and click **Reopen Tickets with Scan Evidence** to run a strictly `REOPEN`-only sync with zero ticket creates, updates, or closes.
 
 ### Remote HTTP MCP & GUI Behind an Authenticating Reverse Proxy
 
@@ -388,7 +391,7 @@ vpp scan scans/trivy.sarif --assets assets.d/ --decisions decisions.d/ --db .vpp
 vpp diff --db .vpp.db --decisions decisions.d/ --fail-on stale-assumption --output-md out/waiver_drift.md
 ```
 
-- **GUI Read-Only Fragment Helper:** Even when `vpp gui` runs in **default read-only mode** (without `--allow-write`), analysts can open a finding and click **Copy GitOps Fragment YAML** to validate predicates and copy clean `decisions.d/<id>.yaml` YAML in memory with zero disk or database writes.
+- **GUI Dismiss / Snooze & Fragment Helper (Overlay #1):** Even when `vpp gui` runs in **default read-only mode** (without `--allow-write`), analysts can open a finding and click **Copy GitOps Fragment YAML** to validate predicates and copy clean `decisions.d/<id>.yaml` YAML in memory with zero disk or database writes. With `--allow-write`, use the **Dismiss / Snooze Drawer** (**Dismiss (OpenVEX)** or **Snooze 30d**, `1..365` days) to persist workspace-scoped rows into `gui_decisions`, then click **Export GitOps YAML** or **Export OpenVEX JSON** (`GET /api/workflows/decisions/export?format=yaml|openvex`) to download `vpp_gui_decisions.yaml` or OpenVEX v0.2.0 JSON for PR review.
 - **Fail-Closed Conflict & Size Safety:** Duplicate decision IDs or conflicting `defaults` keys across fragments abort immediately instead of silently picking a winner. Symlinked directories/files, fragments over `32 MiB`, and directories over `64 MiB` are rejected fail-closed.
 - **Optimistic Concurrency Control:** When updating a shared file or overlay directory directly, pass `--expected-sha256 <sha256>` on `vpp defer`, pass `expected_decisions_sha256` / `expected_sha256` on `vpp mcp` (`vpp_propose_deferral`), or send `ETag` / `If-Match` headers (and `expected_decisions_sha256` / `expected_assets_sha256` body keys) in `vpp gui`. If someone else updated the policy first, `vpp` aborts or returns **HTTP `409 Conflict`** rather than silently overwriting their work.
 
@@ -501,8 +504,9 @@ vpp scan scans/nessus.xml scans/trivy.sarif \
   --output-dossier out/federal/dossier \
   --runmanifest-mode expanded
 
-# Export audit-profile CSV (formula-injection sanitization enabled by default) & verify RunManifest
+# Export audit-profile CSV (formula-injection sanitization enabled by default), standalone Auditor & Exec Packet, & verify RunManifest
 vpp export --db federal.vpp.db --format csv --csv-profile audit --output out/federal/bod_26_04_audit.csv
+vpp export --db federal.vpp.db --format audit-packet --output out/federal/audit_packet_bod_26_04.html
 vpp verify out/federal/bod_26_04_runmanifest.json
 ```
 

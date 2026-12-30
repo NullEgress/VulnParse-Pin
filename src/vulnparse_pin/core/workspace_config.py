@@ -303,6 +303,7 @@ ALLOWED_EXPORT_FORMATS: FrozenSet[str] = frozenset(
         "simulator-html",
         "handoff-json",
         "agent-pr-bundle",
+        "audit-packet",
         "csv",
         "json",
     }

@@ -82,6 +82,7 @@ _TEXT_STDOUT_EXPORT_FORMATS = frozenset(
         "remediation-md",
         "simulator-html",
         "handoff-json",
+        "audit-packet",
     }
 )
 
@@ -99,6 +100,7 @@ def _default_workspace_export_filename(fmt: str, run_id: str) -> str:
         "simulator-html": f"simulator_{rid}.html",
         "handoff-json": f"handoff_{rid}.json",
         "agent-pr-bundle": f"vpp_handoff_{rid}",
+        "audit-packet": f"audit_packet_{rid}.html",
         "csv": f"vpp_{rid}.csv",
         "json": f"vpp_{rid}.json",
     }
@@ -562,6 +564,38 @@ def run_export_command(args: Any) -> int:
                     is_dir=False,
                 )
                 written = write_text_fn(pfh, effective_text_out, content, label=f"Export ({fmt})")
+                print(f"[OK] Exported {_st(fmt)}: {_st(written)}")
+            else:
+                print(content)
+            return 0
+
+        if fmt == "audit-packet":
+            from vulnparse_pin.reporting.audit_packet import render_audit_packet_html
+
+            try:
+                content = render_audit_packet_html(
+                    db,
+                    run_id,
+                    diff_report=diff_report,
+                    allow_private_jira=False,
+                )
+            except (TemplateError, FileNotFoundError, ValueError, OSError, duckdb.Error) as exc:
+                raise VppError(f"Failed to render 'audit-packet' export: {exc}", exit_code=1) from exc
+
+            effective_pkt_out: Optional[Path] = None
+            if not explicit_stdout:
+                if out_arg is not None:
+                    effective_pkt_out = Path(out_arg)
+                elif ws_output_dir is not None:
+                    effective_pkt_out = ws_output_dir / _default_workspace_export_filename(fmt, run_id)
+
+            if effective_pkt_out is not None:
+                _assert_export_output_not_protected(
+                    effective_pkt_out,
+                    label="Export (audit-packet)",
+                    is_dir=False,
+                )
+                written = write_text_fn(pfh, effective_pkt_out, content, label="Export (audit-packet)")
                 print(f"[OK] Exported {_st(fmt)}: {_st(written)}")
             else:
                 print(content)

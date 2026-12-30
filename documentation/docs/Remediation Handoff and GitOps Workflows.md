@@ -92,7 +92,7 @@ vpp diff --db .vpp.db --base wave1 --target wave2 \
 
 ## 2. Zero-Server GitOps Overlays (`assets.d/` & `decisions.d/`)
 
-Single monolithic `assets.yaml` and `decisions.yaml` files create Git merge conflicts when multiple teams propose asset tags or CVE deferrals at the same time. In `v2.2.1`, every `--assets` and `--decisions` flag across `vpp scan`, `vpp diff`, `vpp ui`, `vpp gui`, `vpp export`, `vpp assets`, and `vpp mcp` accepts **either a single file or a directory** (`assets.d/` / `decisions.d/`).
+Single monolithic `assets.yaml` and `decisions.yaml` files create Git merge conflicts when multiple teams propose asset tags or CVE deferrals at the same time. In `v2.2.1`, every `--assets` and `--decisions` flag across `vpp scan`, `vpp diff`, `vpp ui`, `vpp gui`, `vpp export`, `vpp assets`, and `vpp mcp` accepts **either a single file or a directory** (`assets.d/` / `decisions.d/`). Workspace-scoped GUI dismissals and snoozes stored in `gui_decisions` (upcoming `v2.3`) also auto-merge with `decisions.d/` and `--vex` during triage, diff, and Drop & Diff evaluation.
 
 ### How Overlay Directories Work
 
@@ -157,6 +157,7 @@ vpp defer ... --output-fragment pr-waivers/curl-deferral.yaml
 
 - **MCP (`vpp_propose_deferral`):** Pass `fragment_dir="decisions.d"` or `output_fragment="..."` to emit a validated YAML fragment (`db_mutated: false`) ready for a Git branch / PR without mutating `.vpp.db`.
 - **Browser GUI (`vpp gui`):** Even in **default read-only mode** (without `--allow-write`), clicking **Copy GitOps Fragment YAML** invokes the read-only `gui_render_decision_fragment` endpoint, validating all predicates and rendering clean `decisions.d/<id>.yaml` YAML in memory with zero disk or database writes.
+- **Dismiss / Snooze Drawer (Overlay #1, upcoming `v2.3`):** With `--allow-write`, analysts can dismiss CVE/GHSA findings with OpenVEX `not_affected` justifications (`mode: vex_dismiss`) or apply a `1..365`-day snooze (`mode: snooze`, default `30` days, `accepted`/`deferred`) directly into the workspace-scoped `gui_decisions` table (`POST /api/workflows/dismiss`), logging a hash-chained `GUI_DECISION_RECORDED` ledger event. Dismissals auto-merge with `--vex` statements via canonical `load_vex_registry_from_db()` so fail-closed `VEX_CONFLICT_OVERRIDE` protections remain intact whenever active exploitation or statutory P1 evidence contradicts a suppression claim. Click **Export GitOps YAML** or **Export OpenVEX JSON** (`GET /api/workflows/decisions/export?format=yaml|openvex`, read-only with `X-VPP-CSRF` and `Sec-Fetch-Site` checks) to download `vpp_gui_decisions.yaml` or OpenVEX v0.2.0 `vpp_gui_decisions.openvex.json` ready for a Git pull request.
 - **Shadow-IT Quick-Tag (`vpp gui --allow-write`):** Promote unmatched Shadow IT hosts straight from the **Assets & Shadow IT** tab into `assets.yaml` or `assets.d/`, logging a hash-chained `GUI_ASSET_RULE_PROMOTED` ledger event.
 
 ### Optimistic Concurrency Control (`--expected-sha256` / `409 Conflict`)
@@ -233,13 +234,21 @@ Rules in `assets.d/` opt into Jira routing using `tags.jira_project` (or `tags.j
 
 When a single remediation patch group spans assets routed to different Jira projects (for example `PAY` and `WEB`), `vpp jira` deterministically **splits the patch group** into one managed issue per destination project—each with its own `vpp-id:<12-hex>` key, filtered asset list, and assigned owner.
 
-### Browser GUI **Send to Jira** Modal (`vpp gui`)
+### Browser GUI **Send to Jira** Modal & Workflow Overlays (`vpp gui`)
 
-Launch `vpp gui --db .vpp.db --assets assets.d/ --allow-write` to manage Jira handoffs visually (served via `/assets/vpp-jira.js` and `/api/jira/*`):
+Launch `vpp gui --db .vpp.db --assets assets.d/ --allow-write` to manage Jira handoffs and daily triage workflows visually (served via `/assets/vpp-jira.js`, `/assets/vpp-workflows.js`, `/api/jira/*`, and `/api/workflows/*`):
 
 - Patch groups show live clickable ticket status badges backed by `GET /api/jira/status` (5-minute metadata cache; zero outbound HTTP when unconfigured or `--offline`).
 - Select one or more patch groups and click **Send to Jira** to preview exact `CREATE`/`UPDATE`/`REOPEN`/`CLOSE`/`NOOP` counts (read-only via `POST /api/jira/preview`), override destination project/owner, toggle **Remember owner assignments for future scans** (saved as `gui_memory`), or click **Import owners.csv**.
 - Saving config (`POST /api/jira/config`), importing CSV rules (`POST /api/jira/owners/import`), and pushing tickets (`POST /api/jira/push`) all require `--allow-write`. Pass `--offline` to enforce strict zero-egress or `--allow-private-jira` for private HTTPS Jira Data Center endpoints.
+
+Beyond the **Dismiss / Snooze Drawer** (Overlay #1 above), five additional workflow overlays (upcoming `v2.3`) streamline daily remediation without adding external servers or JavaScript CDNs:
+
+- **Drag-and-Drop "Drop & Diff" (Overlay #2):** Drop follow-up scan files directly into the browser (`POST /api/workflows/drop-ingest`, `--allow-write`) to ingest them strictly offline against local threat-intel caches and immediately see what changed against the prior baseline. Uploads are bounded to `10` files, `50 MiB` per file, `100 MiB` total (`256 KiB` multipart overhead cap, `16` metadata parts max), `6` allowed extensions (`.csv`, `.json`, `.jsonl`, `.nessus`, `.sarif`, `.xml`), and a `60s` upload deadline.
+- **Sticky Sprint Budget Simulator Bar (Overlay #3):** As you check or uncheck remediation patch groups, a pinned bar totals **Sprint Patches**, **KEVs Eliminated**, **Findings Collapsed**, and **Risk Reduction**—then launches the Jira handoff modal in one click via **Send Selected Sprint to Jira**.
+- **Unassigned Assets Pill & Bulk-Assign Modal (Overlay #4):** A header pill (`<N> Unassigned Hosts` / `All Hosts Assigned`, backed by read-only `GET /api/workflows/unassigned-assets`) groups hosts lacking owner routes by subnet, prefix, or direct match. Submit bulk assignments (`POST /api/workflows/bulk-assign-owners`, `--allow-write`) to persist reusable `gui_memory` routing rules across future scans.
+- **Zombie-Ticket Reconciliation Banner (Overlay #5):** Flags Jira issues marked `Done` whose findings remain active in the latest scan (read-only `GET /api/jira/zombies` with a 60-second cache). Clicking **Reopen Tickets with Scan Evidence** (`POST /api/jira/reopen`, `--allow-write`) executes a strictly `REOPEN`-only sync plan (`0` creates, updates, or closes—never tripping the `max_create` circuit breaker) and attaches scan-evidence comments.
+- **Auditor & Exec Packet (Overlay #6):** Click **Auditor & Exec Packet (HTML)** (or run `vpp export --format audit-packet`) to generate a standalone, print-ready offline HTML5 packet (`audit_packet_<run_id>.html`) summarizing executive posture, SLA buckets, active/overridden waivers, Jira receipts, and ledger integrity under a zero-script `<meta>` CSP (`default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'`).
 
 ---
 

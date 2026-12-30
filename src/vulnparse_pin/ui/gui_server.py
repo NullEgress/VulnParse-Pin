@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler
 import inspect
 import io
 import ipaddress
@@ -109,8 +110,23 @@ from vulnparse_pin.integrations.jira.validators import (
     JiraError,
     JiraOfflineError,
 )
+from vulnparse_pin.ui.gui_drop_ingest import (
+    DropUploadError,
+    MAX_DROP_MULTIPART_OVERHEAD_BYTES,
+    MAX_DROP_TOTAL_BYTES,
+    cleanup_staging_dir,
+    create_private_staging_dir,
+    parse_multipart_boundary,
+    parse_multipart_stream_to_staging_dir,
+    prevalidate_staged_files,
+)
 from vulnparse_pin.ui.gui_jira_handlers import GuiJiraHandlersMixin
 from vulnparse_pin.ui.gui_triage_handlers import GuiTriageHandlersMixin
+from vulnparse_pin.ui.gui_workflow_handlers import GuiWorkflowHandlersMixin
+from vulnparse_pin.storage.workflow_repository import (
+    list_gui_decisions,
+    load_gui_decisions_as_registry,
+)
 from vulnparse_pin.storage.db import (
     _check_no_symlinks_or_loops,
     _dir_fd_supported,
@@ -140,6 +156,7 @@ from vulnparse_pin.utils.http_hardening import (
     build_http_security_policy,
     exceeds_json_depth,
     normalize_host_literal as _normalize_host_literal,
+    parse_ascii_uint,
     safe_finite_nonneg,
 )
 from vulnparse_pin.utils.prompt_sanitization import sanitize_terminal_text
@@ -180,7 +197,16 @@ _MUTATING_RPC_METHODS: FrozenSet[str] = frozenset({
     "gui_jira_owners_import",
     "gui_jira_preview",
     "gui_jira_push",
+    "gui_jira_zombies",
+    "gui_jira_reopen",
+    "gui_workflow_dismiss",
+    "gui_workflow_bulk_assign_owners",
 })
+
+_LOOPBACK_JS_ASSETS: Dict[str, str] = {
+    "/assets/vpp-jira.js": "vpp-jira.js",
+    "/assets/vpp-workflows.js": "vpp-workflows.js",
+}
 
 _GUI_EXPORT_FORMATS: Dict[str, Tuple[str, str]] = {
     "dossier-html": ("dossier.html", "text/html; charset=utf-8"),
@@ -192,6 +218,7 @@ _GUI_EXPORT_FORMATS: Dict[str, Tuple[str, str]] = {
     "simulator-html": ("simulator.html", "text/html; charset=utf-8"),
     "handoff-json": ("handoff.json", "application/json; charset=utf-8"),
     "handoff-pr-brief": ("PR_BRIEF.md", "text/markdown; charset=utf-8"),
+    "audit-packet": ("audit_packet.html", "text/html; charset=utf-8"),
 }
 
 _GUI_CSP_HEADER = (
@@ -1409,7 +1436,7 @@ def _render_simulator_html_fallback(db: Any, run_id: str) -> str:
     )
 
 
-class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin):
+class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin, GuiWorkflowHandlersMixin):
     """Backend dispatcher for the local VulnParse-Pin GUI workbench."""
 
     def __init__(self, config: GuiServerConfig) -> None:
@@ -1550,6 +1577,26 @@ class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin):
             if not self.config.allow_write:
                 raise PermissionError("Write operation 'gui_jira_push' requires --allow-write.")
             return self._handle_jira_push(args)
+        if name == "gui_jira_zombies":
+            return self._handle_jira_zombies(args)
+        if name == "gui_jira_reopen":
+            if not self.config.allow_write:
+                raise PermissionError("Write operation 'gui_jira_reopen' requires --allow-write.")
+            return self._handle_jira_reopen(args)
+        if name == "gui_workflow_dismiss":
+            if not self.config.allow_write:
+                raise PermissionError("Write operation 'gui_workflow_dismiss' requires --allow-write.")
+            return self._handle_workflow_dismiss(args)
+        if name == "gui_workflow_decisions_export":
+            return self._handle_workflow_decisions_export(args)
+        if name == "gui_workflow_unassigned_assets":
+            return self._handle_workflow_unassigned_assets(args)
+        if name == "gui_workflow_bulk_assign_owners":
+            if not self.config.allow_write:
+                raise PermissionError(
+                    "Write operation 'gui_workflow_bulk_assign_owners' requires --allow-write."
+                )
+            return self._handle_workflow_bulk_assign_owners(args)
 
         raise ValueError(f"Unknown GUI RPC method: '{name}'.")
 
@@ -1848,6 +1895,26 @@ class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin):
                     resolved_run_id, resolved_run_meta, _ = _resolve_run_id(db, req_run)
                     resolved_vex_sha256 = resolved_run_meta.get("vex_sha256")
                     vex_statements = list_vex_statements(db, resolved_run_id)
+                    for gd in list_gui_decisions(db, mode="snooze"):
+                        gd_id = str(gd["decision_id"])
+                        if gd_id not in rule_meta_by_id:
+                            g_obj = {
+                                "id": gd_id,
+                                "source": "gui_decisions (DuckDB)",
+                                "status": gd.get("status"),
+                                "cve_or_rule_id": gd.get("cve_or_rule_id"),
+                                "asset_pattern": gd.get("asset_pattern"),
+                                "asset_id": gd.get("asset_id"),
+                                "owner": gd.get("owner"),
+                                "created_at": gd.get("created_at_utc"),
+                                "expires_at": gd.get("expires_at_utc"),
+                                "rationale": gd.get("rationale"),
+                                "assumptions": dict(gd.get("assumptions") or {}),
+                                "matched_findings_count": 0,
+                                "effective_statuses": {},
+                            }
+                            rule_meta_by_id[gd_id] = g_obj
+                            rules_out.append(g_obj)
                     raw_rows, total_non_active_raw = query_findings_page(
                         db,
                         resolved_run_id,
@@ -2058,7 +2125,7 @@ class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin):
             with self.dispatcher._open_db_ro() as db:
                 run_id, _, runs = _resolve_run_id(db, req_run)
                 diff_report = None
-                if fmt in ("dossier-html", "dossier-md", "roadmap-html", "roadmap-md") and len(runs) >= 2:
+                if fmt in ("dossier-html", "dossier-md", "roadmap-html", "roadmap-md", "audit-packet") and len(runs) >= 2:
                     eff_reg = self._load_effective_decisions_registry()
                     try:
                         diff_report = DiffEngine(db, decisions_registry=eff_reg).compare(
@@ -2069,7 +2136,16 @@ class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin):
                     except NoBaselineRunError:
                         diff_report = None
 
-                if fmt == "dossier-html":
+                if fmt == "audit-packet":
+                    from vulnparse_pin.reporting.audit_packet import render_audit_packet_html
+
+                    content = render_audit_packet_html(
+                        db,
+                        run_id,
+                        diff_report=diff_report,
+                        allow_private_jira=self._allow_private_jira(),
+                    )
+                elif fmt == "dossier-html":
                     content = _renderer.render_dossier_html(
                         db, run_id, finding_id=finding_id, diff_report=diff_report, template_dir=self.config.template_dir
                     )
@@ -2674,6 +2750,7 @@ class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin):
                             f"{'; '.join(close_rb_errors)}"
                         ) from close_exc
                 raise
+            self._invalidate_workflow_caches()
 
         handoff_json_text, pr_brief, checklist, sha256sums = _compute_handoff_bundle_artifacts(
             handoff, db_hint=Path(self.config.db_path).name
@@ -2929,6 +3006,7 @@ class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin):
                         surface="gui",
                     ).to_dict(),
                 ) from exc
+            self._invalidate_workflow_caches()
 
         res_payload: Dict[str, Any] = {
             "decision": tx_result.decision,
@@ -3624,6 +3702,7 @@ class VppGuiApp(GuiTriageHandlersMixin, GuiJiraHandlersMixin):
                                 f"{'; '.join(close_rb_errors)}"
                             ) from close_exc
                     raise
+            self._invalidate_workflow_caches()
 
         promo_res: Dict[str, Any] = {
             "rule_id": rule_id,
@@ -3765,17 +3844,18 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
             )
             return
 
-        if req_path == "/assets/vpp-jira.js":
+        if req_path in _LOOPBACK_JS_ASSETS:
+            asset_name = _LOOPBACK_JS_ASSETS[req_path]
             try:
                 from importlib import resources as _il_resources
 
                 js_bytes = (
                     _il_resources.files("vulnparse_pin.ui.assets")
-                    .joinpath("vpp-jira.js")
+                    .joinpath(asset_name)
                     .read_bytes()
                 )
             except Exception:
-                self._send_http_error(HTTPStatus.NOT_FOUND, "Not Found: /assets/vpp-jira.js")
+                self._send_http_error(HTTPStatus.NOT_FOUND, f"Not Found: {req_path}")
                 return
             self._send_bytes(
                 int(HTTPStatus.OK),
@@ -3784,6 +3864,114 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
                 extra_headers={
                     "Content-Security-Policy": _GUI_CSP_HEADER,
                 },
+            )
+            return
+
+        if req_path in ("/api/jira/zombies", "/api/workflows/decisions/export", "/api/workflows/unassigned-assets"):
+            ok_sfs, sfs_val = self._check_single_header("Sec-Fetch-Site")
+            if not ok_sfs:
+                self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: duplicate Sec-Fetch-Site header.")
+                return
+            policy: HttpSecurityPolicy = getattr(self.server, "security_policy")
+            if sfs_val is not None and not policy.check_sec_fetch_site(sfs_val, mutating=True):
+                self._send_http_error(
+                    HTTPStatus.FORBIDDEN,
+                    f"Forbidden: cross-site Sec-Fetch-Site rejected on {req_path}.",
+                )
+                return
+            ok_csrf, csrf_val = self._check_single_header("X-VPP-CSRF")
+            if not ok_csrf:
+                self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: duplicate X-VPP-CSRF header.")
+                return
+            expected_csrf: str = getattr(self.server, "csrf_token")
+            if not csrf_val or not hmac.compare_digest(
+                str(csrf_val).strip().encode("utf-8"),
+                expected_csrf.encode("utf-8"),
+            ):
+                self._send_http_error(
+                    HTTPStatus.FORBIDDEN,
+                    f"Forbidden: {req_path} requires a valid X-VPP-CSRF token.",
+                )
+                return
+
+            parsed_url = urlsplit(self.path)
+            qs = parse_qs(parsed_url.query, keep_blank_values=True)
+            allowed_qs = (
+                {"run_id", "refresh"}
+                if req_path == "/api/jira/zombies"
+                else ({"format", "run_id"} if req_path == "/api/workflows/decisions/export" else {"run_id"})
+            )
+            unknown_qs = set(qs.keys()) - allowed_qs
+            if unknown_qs:
+                self._send_http_error(
+                    HTTPStatus.BAD_REQUEST,
+                    f"Bad Request: unsupported query parameter(s): {', '.join(sorted(unknown_qs))}.",
+                )
+                return
+            rpc_params: Dict[str, Any] = {}
+            for qk in ("run_id", "format"):
+                if qk in qs:
+                    if len(qs[qk]) != 1:
+                        self._send_http_error(HTTPStatus.BAD_REQUEST, f"Bad Request: duplicate {qk} query parameter.")
+                        return
+                    qv = str(qs[qk][0]).strip()
+                    if not qv or "\x00" in qv or len(qv) > 256:
+                        self._send_http_error(HTTPStatus.BAD_REQUEST, f"Bad Request: invalid {qk} query parameter.")
+                        return
+                    rpc_params[qk] = qv
+            if "refresh" in qs:
+                if len(qs["refresh"]) != 1:
+                    self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: duplicate refresh query parameter.")
+                    return
+                rv = str(qs["refresh"][0]).strip().lower()
+                if rv in ("1", "true", "yes"):
+                    rpc_params["refresh"] = True
+                elif rv in ("0", "false", "no"):
+                    rpc_params["refresh"] = False
+                else:
+                    self._send_http_error(HTTPStatus.BAD_REQUEST, "Bad Request: invalid refresh query parameter.")
+                    return
+
+            method_map_get = {
+                "/api/jira/zombies": "gui_jira_zombies",
+                "/api/workflows/decisions/export": "gui_workflow_decisions_export",
+                "/api/workflows/unassigned-assets": "gui_workflow_unassigned_assets",
+            }
+            try:
+                payload = gui_app.dispatch(method_map_get[req_path], rpc_params)
+            except FileNotFoundError as exc:
+                self._send_json_obj(
+                    int(HTTPStatus.NOT_FOUND),
+                    {"ok": False, "error": _redact_http_error_message(str(exc), config=cfg, pfh=gui_app.pfh)},
+                    extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+                )
+                return
+            except (PermissionError, FilePermissionError, ToolDisabledError, JiraOfflineError) as exc:
+                self._send_json_obj(
+                    int(HTTPStatus.FORBIDDEN),
+                    {"ok": False, "error": _redact_http_error_message(str(exc), config=cfg, pfh=gui_app.pfh)},
+                    extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+                )
+                return
+            except (ValueError, FilePathError, JiraError, VppError) as exc:
+                self._send_json_obj(
+                    int(HTTPStatus.BAD_REQUEST),
+                    {"ok": False, "error": _redact_http_error_message(str(exc), config=cfg, pfh=gui_app.pfh)},
+                    extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+                )
+                return
+            except Exception as exc:
+                _GUI_LOGGER.error("GET %s failed: %s", req_path, type(exc).__name__)
+                self._send_json_obj(
+                    int(HTTPStatus.INTERNAL_SERVER_ERROR),
+                    {"ok": False, "error": f"Failed to execute {req_path}."},
+                    extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+                )
+                return
+            self._send_json_obj(
+                int(HTTPStatus.OK),
+                {"ok": True, **payload},
+                extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
             )
             return
 
@@ -3977,6 +4165,139 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
             return
 
         req_path = self.path.split("?", 1)[0]
+
+        # Dedicated bounded streaming multipart route for Overlay #2 ("Drop & Diff")
+        # Branched BEFORE JSON/4-MiB body read so MAX_MESSAGE_BYTES stays intact on /api/rpc
+        # and unread/rejected uploads force close_connection=True (preventing HTTP/1.1 smuggling).
+        if req_path == "/api/workflows/drop-ingest":
+            gui_app_drop: VppGuiApp = getattr(self.server, "gui_app")
+            cfg_drop = gui_app_drop.config
+            prior_close_conn = bool(getattr(self, "close_connection", False))
+            # Fail closed on keep-alive: any early exit, error, or BaseException closes the socket.
+            self.close_connection = True
+
+            def _reject_drop(status_code: int, message: str) -> None:
+                self.close_connection = True
+                self._send_json_obj(
+                    int(status_code),
+                    {
+                        "ok": False,
+                        "error": _redact_http_error_message(
+                            message, config=cfg_drop, pfh=gui_app_drop.pfh
+                        ),
+                    },
+                    extra_headers={
+                        "Connection": "close",
+                        "Content-Security-Policy": _GUI_CSP_HEADER,
+                    },
+                )
+
+            if not self._require_mutating_origin():
+                return
+            if not self._check_browser_referer_origin():
+                return
+
+            ok_csrf, csrf_val = self._check_single_header("X-VPP-CSRF")
+            if not ok_csrf:
+                _reject_drop(HTTPStatus.BAD_REQUEST, "Bad Request: duplicate X-VPP-CSRF header.")
+                return
+            expected_csrf_drop: str = getattr(self.server, "csrf_token")
+            if not csrf_val or not hmac.compare_digest(
+                str(csrf_val).strip().encode("utf-8"),
+                expected_csrf_drop.encode("utf-8"),
+            ):
+                _reject_drop(HTTPStatus.FORBIDDEN, "Forbidden: missing or invalid X-VPP-CSRF token.")
+                return
+            if not cfg_drop.allow_write:
+                _reject_drop(
+                    HTTPStatus.FORBIDDEN,
+                    "Write operation 'gui_workflow_drop_ingest' requires --allow-write.",
+                )
+                return
+
+            ok_ct, raw_ct = self._check_single_header("Content-Type")
+            if not ok_ct:
+                _reject_drop(HTTPStatus.BAD_REQUEST, "Duplicate Content-Type header.")
+                return
+            try:
+                parse_multipart_boundary(str(raw_ct or ""))
+            except DropUploadError as exc:
+                _reject_drop(exc.status_code, str(exc))
+                return
+
+            cl_vals = self.headers.get_all("Content-Length") or []
+            if not cl_vals:
+                _reject_drop(HTTPStatus.LENGTH_REQUIRED, "Content-Length header is required.")
+                return
+            if len(cl_vals) > 1:
+                _reject_drop(HTTPStatus.BAD_REQUEST, "Duplicate Content-Length header.")
+                return
+            content_length = parse_ascii_uint(cl_vals[0])
+            if content_length is None or content_length <= 0:
+                _reject_drop(HTTPStatus.BAD_REQUEST, "Invalid or empty Content-Length header.")
+                return
+            max_drop_wire = MAX_DROP_TOTAL_BYTES + MAX_DROP_MULTIPART_OVERHEAD_BYTES
+            if content_length > max_drop_wire:
+                _reject_drop(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    f"Drop & Diff upload ({content_length} bytes) exceeds {MAX_DROP_TOTAL_BYTES} byte limit.",
+                )
+                return
+
+            # Emit 100 Continue strictly AFTER all auth/CSRF/allow_write/boundary/size gates pass
+            if getattr(self, "_expect_100_pending", False):
+                self._expect_100_pending = False
+                self.send_response_only(HTTPStatus.CONTINUE)
+                BaseHTTPRequestHandler.end_headers(self)
+                self.wfile.flush()
+
+            staging_base = (
+                Path(cfg_drop.workspace_root).expanduser()
+                if cfg_drop.workspace_root is not None
+                else Path(cfg_drop.db_path).expanduser().parent
+            )
+            staging_dir: Optional[Path] = None
+            try:
+                staging_dir = create_private_staging_dir(staging_base)
+                staged_files, form_fields = parse_multipart_stream_to_staging_dir(
+                    self.rfile,
+                    content_type=str(raw_ct or ""),
+                    content_length=content_length,
+                    staging_dir=staging_dir,
+                    sock=getattr(self, "connection", None),
+                )
+                prevalidate_staged_files(staged_files, staging_dir)
+                req_profile = str(form_fields.get("profile") or "").strip().lower()
+                drop_res = gui_app_drop._handle_workflow_drop_ingest_staged(
+                    staged_files=staged_files,
+                    staging_dir=staging_dir,
+                    profile=req_profile,
+                )
+            except DropUploadError as exc:
+                _reject_drop(exc.status_code, str(exc))
+                return
+            except (PermissionError, FilePermissionError, ToolDisabledError) as exc:
+                _reject_drop(HTTPStatus.FORBIDDEN, str(exc))
+                return
+            except (ValueError, FilePathError, FileNotFoundError, VppError) as exc:
+                _reject_drop(HTTPStatus.BAD_REQUEST, str(exc))
+                return
+            except Exception as exc:
+                _GUI_LOGGER.error("POST /api/workflows/drop-ingest failed: %s", type(exc).__name__)
+                _reject_drop(HTTPStatus.INTERNAL_SERVER_ERROR, "Drop & Diff ingestion failed.")
+                return
+            finally:
+                cleanup_staging_dir(staging_dir)
+
+            # Full Content-Length body drained cleanly; restore prior keep-alive state.
+            self.close_connection = prior_close_conn
+            self._send_json_obj(
+                int(HTTPStatus.OK),
+                drop_res,
+                extra_headers={"Content-Security-Policy": _GUI_CSP_HEADER},
+            )
+            return
+
         rest_route_method_map = {
             "/api/handoff/create": "gui_create_handoff",
             "/api/assets/promote": "gui_promote_shadow_asset",
@@ -3987,6 +4308,9 @@ class _VppGuiHttpHandler(HardenedLocalHttpHandlerBase):
             "/api/jira/owners/import": "gui_jira_owners_import",
             "/api/jira/preview": "gui_jira_preview",
             "/api/jira/push": "gui_jira_push",
+            "/api/jira/reopen": "gui_jira_reopen",
+            "/api/workflows/dismiss": "gui_workflow_dismiss",
+            "/api/workflows/bulk-assign-owners": "gui_workflow_bulk_assign_owners",
         }
         if req_path != "/api/rpc" and req_path not in rest_route_method_map:
             self._send_http_error(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {req_path}")

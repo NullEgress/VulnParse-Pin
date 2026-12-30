@@ -10,6 +10,7 @@ import fnmatch
 import hashlib
 import ipaddress
 import json
+import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from vulnparse_pin.integrations.jira.validators import (
@@ -139,6 +140,30 @@ def _decode_str_tuple(raw: Any) -> Tuple[str, ...]:
     return tuple(out)
 
 
+_BULK_EXACT_HOST_RE = re.compile(r"\A[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?\Z")
+_BULK_PREFIX_GLOB_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{2,62}\*\Z")
+_BULK_NUMERIC_PREFIX_RE = re.compile(r"\A\d+(?:\.\d+)*\.?\*?\Z")
+_BULK_REPO_EXACT_RE = re.compile(
+    r"\A[A-Za-z0-9][A-Za-z0-9._-]{1,127}(?::(?P<port>\d{1,5}))?(?:/[A-Za-z0-9][A-Za-z0-9._:-]*)+(?:@sha256:[0-9a-fA-F]{64})?\Z"
+)
+_BULK_REPO_GLOB_RE = re.compile(
+    r"\A[A-Za-z0-9][A-Za-z0-9._-]{1,127}(?::(?P<port>\d{1,5}))?/[A-Za-z0-9][A-Za-z0-9._:/-]{2,120}\*\Z"
+)
+_MAX_BULK_ASSIGNMENTS = 200
+
+
+def match_asset_routing_rule(
+    asset: AssetDescriptor,
+    rules: Sequence[Mapping[str, Any]],
+) -> Optional[Mapping[str, Any]]:
+    """Return the highest-precedence routing rule matching ``asset``, or ``None``."""
+    ordered = sorted(rules, key=_rule_sort_key)
+    for rule in ordered:
+        if _rule_matches_asset(rule, asset):
+            return rule
+    return None
+
+
 def resolve_asset_route(
     asset: AssetDescriptor,
     rules: Sequence[Mapping[str, Any]],
@@ -150,36 +175,35 @@ def resolve_asset_route(
     Evaluate all routing rules deterministically for ``asset``.
 
     Precedence:
-      1. Highest specificity: host / repo (300) > cidr / tag (200) > wildcard (100).
+      1. Highest specificity: host / repo (300) > glob (250) > cidr / tag (200) > wildcard (100).
       2. Tie-breaker by source: gui_memory > assets_d > owners_csv > jira_config.default_project.
       3. Final tie-breaker: rule_id ascending.
     """
-    ordered = sorted(rules, key=_rule_sort_key)
-    for rule in ordered:
-        if _rule_matches_asset(rule, asset):
-            proj = validate_project_key(str(rule.get("jira_project") or default_project))
-            owner_email = validate_owner_email(rule.get("owner_email"), required=False)
-            owner_account_id = (
-                str(rule["owner_account_id"]).strip()
-                if rule.get("owner_account_id")
-                else None
-            )
-            issue_type = (
-                str(rule["issue_type"]).strip()
-                if rule.get("issue_type")
-                else default_issue_type
-            )
-            return ResolvedRoute(
-                jira_project=proj,
-                owner_email=owner_email,
-                owner_account_id=owner_account_id,
-                issue_type=issue_type,
-                components=_decode_str_tuple(rule.get("components") or rule.get("components_json")),
-                labels=_decode_str_tuple(rule.get("labels") or rule.get("labels_json")),
-                matched_rule_id=str(rule.get("rule_id") or ""),
-                matched_source=str(rule.get("source") or "owners_csv"),
-                specificity=int(rule.get("specificity") or 0),
-            )
+    rule = match_asset_routing_rule(asset, rules)
+    if rule is not None:
+        proj = validate_project_key(str(rule.get("jira_project") or default_project))
+        owner_email = validate_owner_email(rule.get("owner_email"), required=False)
+        owner_account_id = (
+            str(rule["owner_account_id"]).strip()
+            if rule.get("owner_account_id")
+            else None
+        )
+        issue_type = (
+            str(rule["issue_type"]).strip()
+            if rule.get("issue_type")
+            else default_issue_type
+        )
+        return ResolvedRoute(
+            jira_project=proj,
+            owner_email=owner_email,
+            owner_account_id=owner_account_id,
+            issue_type=issue_type,
+            components=_decode_str_tuple(rule.get("components") or rule.get("components_json")),
+            labels=_decode_str_tuple(rule.get("labels") or rule.get("labels_json")),
+            matched_rule_id=str(rule.get("rule_id") or ""),
+            matched_source=str(rule.get("source") or "owners_csv"),
+            specificity=int(rule.get("specificity") or 0),
+        )
 
     fallback_owner = None
     if asset.owner:
@@ -513,7 +537,7 @@ def persist_gui_memory_overrides(
         # Never persist untrusted asset names containing glob metacharacters into gui_memory
         if any(ch in pattern for ch in (WILDCARD_MATCH_TOKEN, "?", "[")):
             continue
-        digest = hashlib.sha256(f"gui_memory|{mtype}|{pattern}".encode("utf-8")).hexdigest()[:16]
+        digest = hashlib.sha256(f"gui_memory|{mtype}|{pattern.lower()}".encode("utf-8")).hexdigest()[:16]
         rid = f"gui_memory:{mtype}:{digest}"
         if rid in seen_ids:
             continue
@@ -538,6 +562,349 @@ def persist_gui_memory_overrides(
     return upsert_owner_routing_rules(db, rows, replace_source=None)
 
 
+def _suggest_hostname_prefix(hostname: Optional[str]) -> Optional[str]:
+    if not hostname:
+        return None
+    low = hostname.strip().lower()
+    if not low or low.startswith(("ast_", "ast-")) or _BULK_NUMERIC_PREFIX_RE.match(low):
+        return None
+    first_label = low.split(".", 1)[0]
+    m = re.match(r"\A([a-z][a-z0-9_-]*?)[-_]?\d+\Z", first_label)
+    if m and len(m.group(1)) >= 3:
+        cand = f"{m.group(1)}*"
+        if _BULK_PREFIX_GLOB_RE.match(cand) and not cand.startswith(("ast_", "ast-")):
+            return cand
+    if "-" in first_label:
+        head = first_label.rsplit("-", 1)[0]
+        if len(head) >= 3:
+            cand = f"{head}-*"
+            if _BULK_PREFIX_GLOB_RE.match(cand) and not cand.startswith(("ast_", "ast-")):
+                return cand
+    return None
+
+
+def _suggest_subnet_cidr(ip_address: Optional[str]) -> Optional[str]:
+    if not ip_address:
+        return None
+    try:
+        ip_obj = ipaddress.ip_address(ip_address.split("%", 1)[0].strip())
+    except ValueError:
+        return None
+    if ip_obj.version == 4:
+        return str(ipaddress.ip_network(f"{ip_obj}/24", strict=False))
+    return str(ipaddress.ip_network(f"{ip_obj}/48", strict=False))
+
+
+def group_unassigned_assets(
+    assets: Sequence[AssetDescriptor],
+    rules: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Identify assets matching no explicit owner routing rule and group them by subnet and hostname prefix.
+
+    Works cleanly even when ``jira_config`` is absent (never requires a configured default project).
+    """
+    unassigned: List[AssetDescriptor] = []
+    for asset in sorted(assets, key=lambda a: (a.display_name.lower(), a.asset_id)):
+        matched = match_asset_routing_rule(asset, rules)
+        if matched is None:
+            unassigned.append(asset)
+
+    subnet_buckets: Dict[str, List[AssetDescriptor]] = {}
+    prefix_buckets: Dict[str, List[AssetDescriptor]] = {}
+    individual_hosts: List[AssetDescriptor] = []
+
+    for asset in unassigned:
+        grouped = False
+        cidr = _suggest_subnet_cidr(asset.ip_address)
+        if cidr:
+            try:
+                _validate_bulk_match_pattern("cidr", cidr)
+                subnet_buckets.setdefault(cidr, []).append(asset)
+                grouped = True
+            except ValueError:
+                pass
+        prefix = _suggest_hostname_prefix(asset.hostname)
+        if prefix:
+            try:
+                _validate_bulk_match_pattern("host", prefix)
+                prefix_buckets.setdefault(prefix, []).append(asset)
+                grouped = True
+            except ValueError:
+                pass
+        if not grouped:
+            individual_hosts.append(asset)
+
+    def _asset_summary(a: AssetDescriptor) -> Dict[str, Any]:
+        return {
+            "asset_id": a.asset_id,
+            "display_name": a.display_name,
+            "hostname": a.hostname,
+            "ip_address": a.ip_address,
+            "image_or_repo": a.image_or_repo,
+        }
+
+    subnet_groups = [
+        {
+            "group_key": f"cidr:{cidr}",
+            "group_type": "subnet",
+            "match_type": "cidr",
+            "match_pattern": cidr,
+            "asset_count": len(items),
+            "assets": [_asset_summary(a) for a in items[:25]],
+            "sample_hosts": [a.display_name for a in items[:5]],
+        }
+        for cidr, items in sorted(subnet_buckets.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    ]
+    prefix_groups = [
+        {
+            "group_key": f"prefix:{pref}",
+            "group_type": "hostname_prefix",
+            "match_type": "host",
+            "match_pattern": pref,
+            "asset_count": len(items),
+            "assets": [_asset_summary(a) for a in items[:25]],
+            "sample_hosts": [a.display_name for a in items[:5]],
+        }
+        for pref, items in sorted(prefix_buckets.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    ]
+    direct_groups: List[Dict[str, Any]] = []
+    for a in individual_hosts:
+        cand_mtype: Optional[str] = None
+        cand_pat: Optional[str] = None
+        if a.image_or_repo and "/" in a.image_or_repo:
+            cand_mtype = "repo"
+            cand_pat = a.image_or_repo.strip()
+        elif a.hostname:
+            cand_mtype = "host"
+            cand_pat = a.hostname.strip().lower()
+        elif a.ip_address:
+            try:
+                ip_obj = ipaddress.ip_address(a.ip_address.split("%", 1)[0].strip())
+                cand_mtype = "cidr"
+                cand_pat = f"{ip_obj}/32" if ip_obj.version == 4 else f"{ip_obj}/128"
+            except ValueError:
+                cand_mtype = None
+        elif a.display_name:
+            cand_mtype = "host"
+            cand_pat = a.display_name.strip().lower()
+        if not cand_mtype or not cand_pat:
+            continue
+        try:
+            norm_mtype, norm_pat, _spec = _validate_bulk_match_pattern(cand_mtype, cand_pat)
+        except ValueError:
+            # Skip non-assignable display labels (e.g. ast_* IDs, wildcard CNs, or URLs)
+            continue
+        direct_groups.append(
+            {
+                "group_key": f"direct:{a.asset_id}",
+                "group_type": "direct",
+                "match_type": norm_mtype,
+                "match_pattern": norm_pat,
+                "asset_count": 1,
+                "assets": [_asset_summary(a)],
+                "sample_hosts": [a.display_name],
+            }
+        )
+
+    return {
+        "total_assets": len(assets),
+        "unassigned_count": len(unassigned),
+        "unassigned_assets": [_asset_summary(a) for a in unassigned[:200]],
+        "subnet_groups": subnet_groups,
+        "prefix_groups": prefix_groups,
+        "direct_groups": direct_groups,
+    }
+
+
+def _validate_bulk_match_pattern(match_type: str, raw_pattern: str) -> Tuple[str, str, int]:
+    if not isinstance(match_type, str):
+        raise ValueError("match_type must be a string.")
+    if not isinstance(raw_pattern, str):
+        raise ValueError("match_pattern must be a non-empty string.")
+    mtype = match_type.strip().lower()
+    if mtype not in ("cidr", "host", "repo"):
+        raise ValueError(
+            f"Unsupported match_type {match_type!r}. Allowed bulk-assign types: cidr, host, repo."
+        )
+    raw_stripped = raw_pattern.strip()
+    if not raw_stripped:
+        raise ValueError("match_pattern must be a non-empty string.")
+    if "\x00" in raw_pattern or sanitize_terminal_text(raw_stripped, max_chars=256, multiline=False) != raw_stripped:
+        raise ValueError("match_pattern contains forbidden control, BiDi, or NUL characters.")
+    pattern = raw_stripped
+    if any(ch in pattern for ch in ("?", "[", "]", "\\", "\x00")) or ".." in pattern or "//" in pattern:
+        raise ValueError(f"match_pattern {pattern!r} contains forbidden glob or traversal characters.")
+
+    if mtype == "cidr":
+        try:
+            net = ipaddress.ip_network(pattern, strict=True)
+        except ValueError as exc:
+            raise ValueError(f"Invalid strict CIDR '{pattern}': {exc}") from exc
+        if net.version == 4 and net.prefixlen < 16:
+            raise ValueError(
+                f"IPv4 CIDR '{net}' is too broad (prefix /{net.prefixlen}); minimum allowed is /16."
+            )
+        if net.version == 6 and net.prefixlen < 48:
+            raise ValueError(
+                f"IPv6 CIDR '{net}' is too broad (prefix /{net.prefixlen}); minimum allowed is /48."
+            )
+        return ("cidr", str(net), MATCH_TYPE_SPECIFICITY["cidr"])
+
+    if mtype == "host":
+        low = pattern.lower()
+        stem = low.rstrip(WILDCARD_MATCH_TOKEN)
+        if low.startswith(("ast_", "ast-")) or (WILDCARD_MATCH_TOKEN in low and stem == "ast"):
+            raise ValueError(f"Host pattern '{pattern}' cannot target internal asset ID prefixes (ast_).")
+        if _BULK_NUMERIC_PREFIX_RE.match(low):
+            raise ValueError(
+                f"Numeric/IP-prefix host pattern '{pattern}' is disallowed; use a strict CIDR (/16../32) instead."
+            )
+        if WILDCARD_MATCH_TOKEN in low:
+            if not _BULK_PREFIX_GLOB_RE.match(low):
+                raise ValueError(
+                    f"Host prefix pattern '{pattern}' must have >= 3 literal characters before a single trailing wildcard."
+                )
+            return ("host", low, 250)
+        if not _BULK_EXACT_HOST_RE.match(low):
+            raise ValueError(f"Invalid host pattern '{pattern}'.")
+        return ("host", low, MATCH_TYPE_SPECIFICITY["host"])
+
+    # mtype == "repo"
+    if WILDCARD_MATCH_TOKEN in pattern:
+        m_glob = _BULK_REPO_GLOB_RE.match(pattern)
+        if not m_glob:
+            raise ValueError(
+                f"Repo prefix pattern '{pattern}' must specify registry/org and >= 3 literal characters before a single trailing wildcard."
+            )
+        port_s = m_glob.group("port")
+        if port_s is not None and not (1 <= int(port_s) <= 65535):
+            raise ValueError(f"Repo pattern '{pattern}' specifies invalid port '{port_s}'.")
+        return ("repo", pattern, 250)
+    m_exact = _BULK_REPO_EXACT_RE.match(pattern)
+    if not m_exact:
+        raise ValueError(f"Invalid repo pattern '{pattern}'.")
+    port_s = m_exact.group("port")
+    if port_s is not None and not (1 <= int(port_s) <= 65535):
+        raise ValueError(f"Repo pattern '{pattern}' specifies invalid port '{port_s}'.")
+    return ("repo", pattern, MATCH_TYPE_SPECIFICITY["repo"])
+
+
+def validate_and_persist_bulk_owner_rules(
+    db: Any,
+    assignments: Sequence[Mapping[str, Any]],
+    *,
+    default_project: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Validate and persist Overlay #4 bulk-assign owner rules as ``source='gui_memory'``.
+
+    Enforces closed CIDR min-prefix (/16 IPv4, /48 IPv6), strict trailing-wildcard hostname
+    prefixes (>= 3 literal chars, no ast_ or numeric prefixes), and valid Jira project/email.
+    """
+    if not isinstance(assignments, (list, tuple)) or not assignments:
+        raise ValueError("'assignments' must be a non-empty list.")
+    if len(assignments) > _MAX_BULK_ASSIGNMENTS:
+        raise ValueError(f"'assignments' exceeds maximum batch size ({_MAX_BULK_ASSIGNMENTS}).")
+
+    rows: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, raw_item in enumerate(assignments):
+        if not isinstance(raw_item, Mapping):
+            raise ValueError(f"Assignment at index {idx} must be an object.")
+        allowed_keys = {"match_type", "match_pattern", "jira_project", "owner_email", "components", "labels", "issue_type"}
+        extra = set(raw_item.keys()) - allowed_keys
+        if extra:
+            raise ValueError(f"Unexpected field(s) in assignment {idx}: {', '.join(sorted(extra))}.")
+        raw_mtype = raw_item.get("match_type")
+        raw_mpat = raw_item.get("match_pattern")
+        if not isinstance(raw_mtype, str) or not isinstance(raw_mpat, str):
+            raise ValueError(f"Assignment {idx} 'match_type' and 'match_pattern' must be strings.")
+        mtype, norm_pattern, spec = _validate_bulk_match_pattern(raw_mtype, raw_mpat)
+        raw_proj = raw_item.get("jira_project") if raw_item.get("jira_project") is not None else default_project
+        if not isinstance(raw_proj, str) or not raw_proj.strip():
+            raise ValueError(f"Assignment {idx} requires a valid Jira project key.")
+        proj = validate_project_key(raw_proj)
+        owner_email = validate_owner_email(raw_item.get("owner_email"), required=False)
+
+        raw_comps = raw_item.get("components")
+        if raw_comps is None:
+            comps: List[str] = []
+        else:
+            if not isinstance(raw_comps, list):
+                raise ValueError(f"Assignment {idx} 'components' must be a list of strings.")
+            comps = []
+            for c in raw_comps:
+                if not isinstance(c, str):
+                    raise ValueError(f"Assignment {idx} 'components' elements must be strings.")
+                if c.strip():
+                    comps.append(validate_short_text_field(c, field_name="component", max_chars=128))
+
+        raw_labels = raw_item.get("labels")
+        if raw_labels is None:
+            labels: List[str] = []
+        else:
+            if not isinstance(raw_labels, list):
+                raise ValueError(f"Assignment {idx} 'labels' must be a list of strings.")
+            labels = []
+            for lb in raw_labels:
+                if not isinstance(lb, str):
+                    raise ValueError(f"Assignment {idx} 'labels' elements must be strings.")
+                if lb.strip():
+                    labels.append(validate_jira_label(lb))
+
+        raw_it = raw_item.get("issue_type")
+        if raw_it is None:
+            issue_type: Optional[str] = None
+        else:
+            if not isinstance(raw_it, str):
+                raise ValueError(f"Assignment {idx} 'issue_type' must be a string.")
+            issue_type = (
+                validate_short_text_field(raw_it, field_name="issue_type", max_chars=64)
+                if raw_it.strip()
+                else None
+            )
+
+        digest = hashlib.sha256(
+            f"gui_memory|{mtype}|{norm_pattern.lower()}".encode("utf-8")
+        ).hexdigest()[:16]
+        rid = f"gui_memory:{mtype}:{digest}"
+        if rid in seen_ids:
+            continue
+        seen_ids.add(rid)
+        rows.append(
+            {
+                "rule_id": rid,
+                "source": "gui_memory",
+                "match_type": mtype,
+                "match_pattern": norm_pattern,
+                "jira_project": proj,
+                "owner_email": owner_email,
+                "owner_account_id": None,
+                "issue_type": issue_type,
+                "components": comps,
+                "labels": labels,
+                "specificity": spec,
+            }
+        )
+
+    written = upsert_owner_routing_rules(db, rows, replace_source=None) if rows else 0
+    return {
+        "saved_count": written,
+        "rules": [
+            {
+                "rule_id": r["rule_id"],
+                "match_type": r["match_type"],
+                "match_pattern": r["match_pattern"],
+                "jira_project": r["jira_project"],
+                "owner_email": r["owner_email"],
+                "specificity": r["specificity"],
+            }
+            for r in rows
+        ],
+    }
+
+
 def load_effective_routing_rules(db: Any) -> List[Dict[str, Any]]:
     """Return all routing rules from DuckDB ordered deterministically by precedence."""
     return sorted(list_owner_routing_rules(db), key=_rule_sort_key)
@@ -547,10 +914,13 @@ __all__ = [
     "AssetDescriptor",
     "ResolvedRoute",
     "compile_assets_d_routing_rules",
+    "group_unassigned_assets",
     "load_effective_routing_rules",
+    "match_asset_routing_rule",
     "overlay_in_memory_assets_rules",
     "persist_gui_memory_overrides",
     "resolve_asset_route",
     "route_patch_group_assets",
     "sync_assets_d_rules_to_db",
+    "validate_and_persist_bulk_owner_rules",
 ]

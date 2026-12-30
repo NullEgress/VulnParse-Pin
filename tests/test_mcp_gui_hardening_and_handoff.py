@@ -2481,8 +2481,8 @@ def test_p3_bnd_render_workbench_html_all_4_modes_invariants_js_and_static_contr
         js_blocks = _parser.blocks
         assert len(js_blocks) == 1, f"{label} should contain exactly 1 executable inline script"
         if label.startswith("loopback"):
-            assert _parser.external_srcs == ["/assets/vpp-jira.js"], f"{label} must only load same-origin /assets/vpp-jira.js"
-            assert _parser.external_bodies == [""], f"{label} external script tag must have empty inline body"
+            assert _parser.external_srcs == ["/assets/vpp-jira.js", "/assets/vpp-workflows.js"], f"{label} must only load same-origin /assets/vpp-jira.js and /assets/vpp-workflows.js"
+            assert _parser.external_bodies == ["", ""], f"{label} external script tags must have empty inline bodies"
         else:
             assert _parser.external_srcs == [], f"{label} must contain zero external script tags"
         script_body = js_blocks[0]

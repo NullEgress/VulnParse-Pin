@@ -411,8 +411,8 @@ def test_tab8_workbench_html_js_budget_and_security_gates() -> None:
     extractor.feed(rendered_loopback)
     extractor.close()
     assert len(extractor.scripts) == 1
-    assert extractor.external_srcs == ["/assets/vpp-jira.js"]
-    assert extractor.external_bodies == [""]
+    assert extractor.external_srcs == ["/assets/vpp-jira.js", "/assets/vpp-workflows.js"]
+    assert extractor.external_bodies == ["", ""]
     node_bin = shutil.which("node")
     if node_bin:
         for js_text in (_WORKBENCH_JS.replace("__VPP_VERSION__", "2.2.0"), extractor.scripts[0]):
@@ -2401,8 +2401,8 @@ def test_tab8_preserves_same_run_state_displays_ioc_rel_path_and_caps_markdown_d
     extractor.feed(rendered)
     extractor.close()
     assert len(extractor.scripts) == 1
-    assert extractor.external_srcs == ["/assets/vpp-jira.js"]
-    assert extractor.external_bodies == [""]
+    assert extractor.external_srcs == ["/assets/vpp-jira.js", "/assets/vpp-workflows.js"]
+    assert extractor.external_bodies == ["", ""]
     script_src = extractor.scripts[0]
 
     # Static structure checks (even if Node were unavailable)

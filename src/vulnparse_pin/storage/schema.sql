@@ -347,3 +347,25 @@ CREATE TABLE IF NOT EXISTS jira_sync_receipts (
     detail VARCHAR,
     synced_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Workspace-scoped GUI Dismiss (OpenVEX not_affected) & Snooze decisions (v2.3+ Phase 2)
+CREATE TABLE IF NOT EXISTS gui_decisions (
+    decision_id VARCHAR PRIMARY KEY,
+    mode VARCHAR NOT NULL,
+    run_id VARCHAR NOT NULL,
+    finding_id VARCHAR NOT NULL,
+    asset_id VARCHAR,
+    asset_pattern VARCHAR NOT NULL,
+    cve_or_rule_id VARCHAR NOT NULL,
+    package_purl VARCHAR,
+    status VARCHAR NOT NULL,
+    vex_justification VARCHAR,
+    rationale VARCHAR NOT NULL,
+    owner VARCHAR NOT NULL,
+    created_at_utc VARCHAR NOT NULL,
+    expires_at_utc VARCHAR,
+    assumptions_json VARCHAR DEFAULT '{}',
+    conflict_override BOOLEAN NOT NULL DEFAULT FALSE,
+    conflict_reason VARCHAR,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

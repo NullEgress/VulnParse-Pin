@@ -50,7 +50,7 @@ pip install -e ".[dev,ui]"
 - `tests/test_actionable_diagnostics.py`: Actionable fail-closed diagnostics (`VPP_*`) for BOM-less UTF-16 and malformed prologs, XML DTD/entity/encoding rejections, duplicate overlay IDs and symlinks, OCC conflicts (`409`/CLI), missing unverified assets in `vpp diff`, single- and multi-CVE VEX conflict overrides, missing or stale offline intel caches, terminal-injection stripping, and logger/feed-cache symlink and directory-pinning defenses
 - `benchmarks/triage_drill/run_bod_26_04_drill.py`: Self-contained 6-scenario offline BOD 26-04 drill runner validating clean vs. compromised detection across Windows IIS/Exchange, live POSIX Linux container runtime, and edge appliance (FortiOS, PAN-OS, Ivanti) DFIR exports
 
-### Jira Handoff, Routing, SSRF & Offline OpSim Suites (Upcoming `v2.3`)
+### Jira Handoff, GUI Workflow Overlays, SSRF & Offline OpSim Suites (Upcoming `v2.3`)
 
 - `tests/test_jira_routing_and_client.py`: 4-tier owner routing precedence, `owners.csv` import/export validation, `JiraClient` pinned-IP HTTPS SSRF validation, OS keyring / `JIRA_API_TOKEN` secret handling, 3-pass redaction, and ADF v1 generation
 - `tests/test_jira_sync_and_cli.py`: `JiraSyncEngine` 3-phase sync planning/execution, idempotency (`vpp-id:` / `payload_hash`), `--max-create` circuit breaking, closed-loop verification gates (`UNVERIFIED_ASSET_MISSING`, BOD 26-04 3-day auto-close blocks, zombie `REOPEN`), and `vpp jira {init,owners,push}` CLI behavior
@@ -58,6 +58,9 @@ pip install -e ".[dev,ui]"
 - `tests/test_jira_r1_adversarial_gates.py`: Round 1 adversarial security gates covering fullwidth/traversal host rejection, pinned-HTTPS non-fallback enforcement, non-retry of `POST`/SSRF errors, CA bundle symlink/boolean rejection, JQL/project-key validation, pre-truncation redaction, reserved `vpp-*` label protection, BOM-safe CSV formula escaping, and ADF control/non-finite float sanitization
 - `tests/test_jira_r1_sync_cli_gui_gates.py`: Round 1 adversarial regression gates across Jira sync planning/execution, `vpp jira` CLI safety checks, and `/api/jira/*` GUI boundary enforcement
 - `tests/test_jira_r2_adversarial_gates.py`: Round 2 permanent adversarial regression gates across unified `http_egress.py` SSRF pinning, Jira sync/reopen/auto-close invariants, CLI flags, and GUI origin/CSRF validation
+- `tests/test_gui_workflow_overlays.py`: Phase 2 browser workflow overlays covering HTML size budget and safe JS checks, Dismiss (OpenVEX) and Snooze rules (including KEV override and 3-day BOD 26-04 gates), GitOps YAML and OpenVEX exports, unassigned-asset grouping and bulk owner assignment, zombie-ticket detection and filtered reopen, and CSRF/cross-site checks on sensitive `GET` routes
+- `tests/test_gui_drop_and_diff.py`: Drag-and-drop offline upload ingestion covering filename and boundary validation, private staging cleanup, upload size and timeout limits (including slow-upload TCP timeouts), offline local-cache enrichment with tampered-cache blocking, portable-mode folder confinement, and full run rollback on errors
+- `tests/test_audit_packet_export.py`: Standalone `audit-packet` HTML export covering all five report sections, strict script-free offline CSP, HTML/link safety checks, `vpp.toml` `default_export_format = "audit-packet"` support, CLI and GUI export routes, and read-only support for pre-Phase-2 databases
 - `tests/operational/test_prod_sim_jira_ops.py`: Public offline localhost HTTPS CI operational simulation launching an in-process `MockJiraServer` on localhost with an ephemeral self-signed CA (`VPP_JIRA_CA_BUNDLE`), exercising end-to-end scan -> handoff -> `owners.csv` -> push -> `NOOP` -> escalation `UPDATE` -> zombie `REOPEN` -> `UNVERIFIED_ASSET_MISSING` hold -> `VERIFIED_CLOSED` -> GUI modal round-trip and secret-leak audit
 
 ### Core v2.1 ML, Remediation, Workbench & Inventory Suites
@@ -65,7 +68,7 @@ pip install -e ".[dev,ui]"
 - `tests/test_ml_aci_v3.py`: `ACI@3.0` distilled ML capability inference, `ml.mode: shadow` parity (scores unchanged unless `active`), signed artifact validation (`VP_MODEL_HMAC_KEY`), and size/symlink guards
 - `tests/test_epss_velocity_pre_kev.py`: EPSS feed cache 90-day `epss_history` tracking, EPSS velocity deltas (`7d`/`30d`/slope), Pre-KEV predictions, and `enrichment_snapshots` persistence
 - `tests/test_vpp_ml_cli.py`: `vpp ml` subcommands (`status`, `eval`, `calibrate`, `train`) and JSON outputs
-- `tests/test_remediation_optimizer.py`: `Remediation@1.0` minimum-patch-set clustering, set-cover ranking, `remediation_actions` / `remediation_action_findings` tables (20-table DuckDB schema including upcoming `v2.3` Jira tables), and read-only simulation
+- `tests/test_remediation_optimizer.py`: `Remediation@1.0` minimum-patch-set clustering, set-cover ranking, `remediation_actions` / `remediation_action_findings` tables (21-table DuckDB schema including upcoming `v2.3` Jira tables and `gui_decisions`), and read-only simulation
 - `tests/test_simulate_cli_and_qbr.py`: `vpp simulate` flags (`--top`, `--goal`, `--action-id`, `--target`), QBR Markdown/JSON exports, and standalone `simulator-html`
 - `tests/test_mcp_server.py`: `vpp mcp` (`stdio` and `streamable-http`), `--allow-write` gating, `Host`/`Origin`/Bearer security checks, and SEP-1865 workbench resource
 - `tests/test_gui_workbench.py`: `vpp gui` local HTTP workbench (`X-VPP-CSRF`, zero-CDN CSP, read-only default vs `--allow-write` deferral/Shadow-IT promotion, exports)
@@ -89,7 +92,7 @@ pip install -e ".[dev,ui]"
 
 ### Core v2.0 DuckDB, Pipeline, CLI & TUI Suites
 
-- `tests/test_storage_duckdb.py`: 20-table DuckDB `.vpp.db` schema (including `v2.0.x -> v2.1.0 -> v2.2.0 -> v2.3` automatic migration adding `triage_runs`, `jira_config`, `owner_routing`, and `jira_sync_receipts`), `0o600` POSIX permissions, symlink rejection, appender ingestion, deduplication, and parameterized UI/summary queries
+- `tests/test_storage_duckdb.py`: 21-table DuckDB `.vpp.db` schema (including `v2.0.x -> v2.1.0 -> v2.2.0 -> v2.3` automatic migration adding `triage_runs`, `jira_config`, `owner_routing`, `jira_sync_receipts`, and `gui_decisions`), `0o600` POSIX permissions, symlink rejection, appender ingestion, deduplication, and parameterized UI/summary queries
 - `tests/test_assets_context.py`: Asset context matching (5-tier IP/FQDN/URI/CIDR/glob matching & shadow assets) and decision-registry predicates plus comment-preserving deferral updates
 - `tests/test_bod_26_04.py`: `--profile bod-26-04` vs `default` SSVC actions (`Act`/`Attend`/`Track*`/`Track`), SLA buckets, and `static_sast` P1-cap guardrail
 - `tests/test_scoring_v2.py`: `Scoring@3.0` dual-track (`cve_threat` + `exposure_weakness`), EPSS v5 monotonic piecewise breakpoints, Signal Reliability weighting, and `score_trace`
@@ -143,10 +146,10 @@ pytest tests/test_workspace_config_and_init.py tests/test_interactive_defer_and_
 python benchmarks/triage_drill/run_bod_26_04_drill.py
 ```
 
-### Targeted Jira Handoff & Offline Localhost HTTPS OpSim verification (Upcoming `v2.3`)
+### Targeted Jira Handoff, GUI Workflow Overlays & Offline Localhost HTTPS OpSim verification (Upcoming `v2.3`)
 
 ```bash
-pytest tests/test_jira_routing_and_client.py tests/test_jira_sync_and_cli.py tests/test_gui_jira_handoff.py tests/test_jira_r1_adversarial_gates.py tests/test_jira_r1_sync_cli_gui_gates.py tests/test_jira_r2_adversarial_gates.py tests/operational/test_prod_sim_jira_ops.py -v
+pytest tests/test_jira_routing_and_client.py tests/test_jira_sync_and_cli.py tests/test_gui_jira_handoff.py tests/test_jira_r1_adversarial_gates.py tests/test_jira_r1_sync_cli_gui_gates.py tests/test_jira_r2_adversarial_gates.py tests/test_gui_workflow_overlays.py tests/test_gui_drop_and_diff.py tests/test_audit_packet_export.py tests/operational/test_prod_sim_jira_ops.py -v
 ```
 
 ### Targeted v2.1 ML, Remediation, Workbench & Inventory verification

@@ -59,7 +59,7 @@ Unknown top-level keys or tables fail closed with `VPP_CONFIG_UNKNOWN_KEY`.
 | `offline` | Boolean (`true` \| `false`) | `scan`, `diff`, `export`, `intel`, `gui`, `jira` (upcoming `v2.3`; overridden by `--offline` / `--no-offline`) |
 | `intel_cache_dir` | Relative directory path | Cache directory override forwarded to `AppPaths.resolve()` when supported (e.g., `intel status`) |
 | `output_dir` | Relative directory path | `ui` default export dir; `export` writes `<output_dir>/<canonical_filename>` when `-o` is omitted (`-o -` forces stdout for text/HTML/JSON-text formats); `triage plan` nests `<output_dir>/vpp_triage_plan_<safe_run_id>` and `triage pack` nests `<output_dir>/vpp_triage_evidence_<safe_triage_id>` when `--output-dir` is omitted |
-| `default_export_format` | One of 11 `vpp export --format` choices | `export` when `--format` is omitted |
+| `default_export_format` | One of 12 `vpp export --format` choices (including `"audit-packet"`) | `export` when `--format` is omitted |
 | `gui_port` | Integer `0..65535` (booleans rejected) | `gui` when `--port` is omitted and bind host is loopback |
 
 ### Rejected Privileged Keys (`VPP_CONFIG_PRIVILEGED_KEY`)
@@ -166,7 +166,7 @@ Passed via `vpp scan --assets <PATH>`, `vpp diff --assets <PATH>`, `vpp export -
 
 ### GitOps Overlay Directory Rules (`assets.d/` & `decisions.d/`)
 
-When `--assets` or `--decisions` points to a directory (`assets.d/` or `decisions.d/`), `discover_yaml_overlay_files()` and the overlay loaders enforce strict deterministic and fail-closed rules:
+When `--assets` or `--decisions` points to a directory (`assets.d/` or `decisions.d/`), `discover_yaml_overlay_files()` and the overlay loaders enforce strict deterministic and fail-closed rules (and workspace-scoped `gui_decisions` rows are merged automatically during triage, diff, and Drop & Diff evaluation; see below):
 
 - **Lexicographic discovery:** Only immediate `.yaml` / `.yml` regular files in the directory are loaded, sorted deterministically in lexicographic filename order. Hidden dotfiles (such as `.vpp.lock`, `.gitkeep`, `.DS_Store`) are skipped, and non-YAML regular files are ignored.
 - **Unconditional symlink & non-regular rejection:** Symlinks, symlink loops, subdirectories, FIFOs, sockets, and devices with `.yaml`/`.yml` names are rejected fail-closed—even if `--allow-symlinks-read` is passed.
@@ -195,6 +195,13 @@ Passed via `vpp scan --decisions <PATH>`, `vpp diff --decisions <PATH>`, `vpp ex
   - `max_epss_percentile` (`0.0–1.0`)
   - `internet_facing` (`boolean | null`)
   - `max_cvss` (`0.0–10.0`)
+
+### Workspace-Scoped `gui_decisions` (Upcoming `v2.3`)
+
+Decisions saved from the `vpp gui --allow-write` **Dismiss / Snooze Drawer** (`POST /api/workflows/dismiss`) are stored in the DuckDB `gui_decisions` table (`mode`: `'vex_dismiss'` OpenVEX `not_affected` or `'snooze'` `1..365`-day `accepted`/`deferred` entry) and emit hash-chained `GUI_DECISION_RECORDED` ledger events:
+
+- **Automatic Merging & VEX Conflict Parity:** `snooze` rows auto-merge with file-based `decisions.yaml` / `decisions.d/` registries, and `vex_dismiss` rows auto-merge with `--vex` statements via canonical `load_vex_registry_from_db()` across triage, diff, and Drop & Diff—preserving fail-closed `VEX_CONFLICT_OVERRIDE` protections whenever active exploitation or statutory P1 evidence contradicts a dismissal.
+- **1-Click Read-Only Export:** Call `GET /api/workflows/decisions/export?format=yaml` (requires `X-VPP-CSRF` and valid `Sec-Fetch-Site`) to download `snooze` rows as GitOps `decisions.d/` YAML (`vpp_gui_decisions.yaml`), or `?format=openvex` to download `vex_dismiss` rows as OpenVEX v0.2.0 JSON (`vpp_gui_decisions.openvex.json`) for PR review and version control.
 
 ## Environment Variable Reference
 

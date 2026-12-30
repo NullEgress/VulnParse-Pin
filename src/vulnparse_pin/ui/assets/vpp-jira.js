@@ -899,6 +899,10 @@
     });
   }
 
+  window.__vppJiraOpenModal = openJiraModal;
+  window.__vppJiraRefreshStatus = refreshStatus;
+  window.__vppJiraIsValidBrowseUrl = isValidJiraBrowseUrl;
+
   window.__vppJiraOnRender = function (state) {
     latestState = state;
     injectStyles();
