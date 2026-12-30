@@ -1,6 +1,6 @@
 # Input Scan Schemas & Supported Formats
 
-This guide explains what scanner and VEX files **VulnParse-Pin (`vpp`) v2.2.1** accepts, which export format works best for each tool, which XML tags, OCSF fields, and CSV columns `vpp` recognizes, and how to spot missing data or unsupported exports early.
+This guide explains what scanner and VEX files **VulnParse-Pin (`vpp`) v2.3.0** accepts, which export format works best for each tool, which XML tags, OCSF fields, and CSV columns `vpp` recognizes, and how to spot missing data or unsupported exports early.
 
 > [!NOTE]
 > Looking for `vpp`'s **output** formats (`.vpp.db` tables, normalized JSON, `assets.yaml`, or `decisions.yaml`)? See [ScanResult, DuckDB, and Context Schemas](ScanResult_Schema.md). For streaming parser internals and how `SchemaDetector` scores candidates, see [Detection and Parsing](Detection%20and%20Parsing.md).
@@ -330,7 +330,7 @@ Every dropped row or gate failure is recorded in the hash-chained decision ledge
 
 ### Unsupported Exports & Known Ingestion Gaps
 
-| Format or Export Variant | Current Status in `v2.2.1` | Practical Workaround |
+| Format or Export Variant | Current Status in `v2.3.0` | Practical Workaround |
 | --- | --- | --- |
 | **Custom / arbitrary vulnerability CSVs** (without Nessus or Qualys headers) | Rejected by `SchemaDetector` (or drops rows) | Export native XML/SARIF from the scanner, or rename headers to match the `nessus-csv` or `qualys-csv` tables above. Use `vpp assets compile` for asset spreadsheets. |
 | **Qualys WAS (Web Application Scanning) XML** | Unsupported (`qualys-xml` expects VMDR roots: `<SCAN>`, `<SCAN_REPORT>`, `<ASSET_DATA_REPORT>`, `<HOST_LIST_VM_DETECTION_OUTPUT>`) | Use Qualys VMDR XML/CSV for host scans; pair with Nuclei JSONL or a SARIF 2.1.0 DAST export for web findings. |
@@ -342,7 +342,7 @@ Every dropped row or gate failure is recorded in the hash-chained decision ledge
 | **Raw CycloneDX / SPDX SBOMs** (inventory-only JSON/XML without vulnerability SARIF) | Not a vulnerability scan input for `vpp scan` | Scan the SBOM into SARIF first (`trivy sbom sbom.cdx.json --format sarif -o sbom.sarif` or `grype sbom:sbom.cdx.json -o sarif > sbom.sarif`), then pass `sbom.sarif` to `vpp scan`. |
 | **Nessus v1 XML (`<NessusClientData>`)** | Unsupported (`nessus-xml` requires `<NessusClientData_v2>`) | Re-export in Nessus XML v2 (`.nessus`). |
 | **Nessus JSON (`nessus-json`) & OpenVAS JSON (`openvas-json`)** | Experimental, deprecated, and disabled | Export `.nessus` XML / CSV for Nessus or GVM XML for OpenVAS. |
-| **VEX documents (OpenVEX v0.2.0 / CycloneDX 1.5/1.6)** | **Supported in `v2.2.1`** via `vpp scan --vex <file>` (repeatable) | Pass offline OpenVEX or CycloneDX VEX JSON files with `--vex`; `not_affected` suppressions require a valid justification and impact statement and fail closed (`VEX_CONFLICT_OVERRIDE`) on active CISA KEV / `BOD 26-04` P1 / `active_dast` evidence. |
+| **VEX documents (OpenVEX v0.2.0 / CycloneDX 1.5/1.6)** | **Supported in `v2.3.0`** via `vpp scan --vex <file>` (repeatable) | Pass offline OpenVEX or CycloneDX VEX JSON files with `--vex`; `not_affected` suppressions require a valid justification and impact statement and fail closed (`VEX_CONFLICT_OVERRIDE`) on active CISA KEV / `BOD 26-04` P1 / `active_dast` evidence. |
 
 ## Related Docs
 

@@ -1,6 +1,6 @@
 # Pass Phases
 
-This document details each stage of the VulnParse-Pin **v2.2.1** pipeline from streaming ingestion (including OCSF `.gz` and VEX `--vex`) through DuckDB passes, scan-over-scan diffing, closed-loop handoff verification, counterfactual simulation, and reporting.
+This document details each stage of the VulnParse-Pin **v2.3.0** pipeline from streaming ingestion (including OCSF `.gz` and VEX `--vex`) through DuckDB passes, scan-over-scan diffing, closed-loop handoff verification, counterfactual simulation, and reporting.
 
 ## Phase 0: Streaming Ingestion, Context & VEX Loading (`iter_batches` -> `ingest_normalized_batches`)
 

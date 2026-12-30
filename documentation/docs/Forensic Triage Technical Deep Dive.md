@@ -1,6 +1,6 @@
 # Forensic Triage Technical Deep Dive
 
-This deep dive documents the architecture, schemas, ML routing model, zero-interpolation script compiler, ReDoS-hardened IOC engine, archive/cryptographic verification caps, DuckDB persistence (`triage_runs`), and DB-backed BOD 26-04 deferral invalidation gates for `vpp triage` in VulnParse-Pin `v2.2.1`.
+This deep dive documents the architecture, schemas, ML routing model, zero-interpolation script compiler, ReDoS-hardened IOC engine, archive/cryptographic verification caps, DuckDB persistence (`triage_runs`), and DB-backed BOD 26-04 deferral invalidation gates for `vpp triage` in VulnParse-Pin `v2.3.0`.
 
 ## Scope and Implementation Map
 

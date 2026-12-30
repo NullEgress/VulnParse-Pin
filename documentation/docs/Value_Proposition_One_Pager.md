@@ -9,9 +9,9 @@
 - Manual `assets.yaml` rules drift behind cloud and network changes, and `60-day` deferrals go stale silently when a CVE enters KEV, EPSS spikes, or an asset becomes internet-facing.
 - Autonomous coding agents, clients, and auditors demand deterministic, read-only-verified proof—not raw spreadsheets.
 
-## The Solution: VulnParse-Pin v2.2.1 (`Apache-2.0`)
+## The Solution: VulnParse-Pin v2.3.0 (`Apache-2.0`)
 
-**Offline-first vulnerability triage, automated BOD 26-04 3-day forensic collection, closed-loop handoff verification, native VEX & OCSF cloud correlation, zero-server GitOps, and audit defense backed by a 17-table DuckDB workspace (`.vpp.db`):**
+**Offline-first vulnerability triage, automated BOD 26-04 3-day forensic collection, closed-loop handoff verification, stateless Jira REST API v3 sync, native VEX & OCSF cloud correlation, zero-server GitOps, and audit defense backed by a 21-table DuckDB workspace (`.vpp.db`, additive migration from `17` tables in `v2.2.1`):**
 
 - **Dual-Track Risk, Extended Intel, `ACI@3.0`, Pre-KEV & `TriageArchetype@1.0` (`Scoring@3.0` + `vpp ml`):**
   - **Track A (`cve_threat`):** Authoritative CVSS v2/v3/v4 (`NVD > CNA > GHSA > OSV > Scanner-Supplied`), EPSS v5 piecewise probability + FIRST percentile + 90-day EPSS velocity (`epss_delta_7d`, `epss_delta_30d`, `epss_slope`), Pre-KEV breakout scoring and playbook routing (`aci_v3_core`, `pre_kev_v1_core`, and `triage_archetype_v1_core` signed `< 2 MB` models), non-double-counted CISA KEV + verified exploits, bounded **VulnCheck KEV++ (`+1.5`) / ENISA EUVD (`+1.0`)** supplemental overlays (`default` profile only; `0.0` in `bod-26-04`), and `assets.yaml`/`assets.d/` exposure.
@@ -45,7 +45,7 @@
 
 VulnParse-Pin evaluates **asset-context exposure** (`assets.yaml` / `assets.d/` `internet_facing` + Nmap open-port verification), **fail-closed VEX posture** (`--vex`), and **`detection_mode` reliability** (`cloud_cspm: 0.85`)—not static AST source-code call-graph reachability or runtime eBPF kernel tracing. Compensating controls are explicitly documented and continuously re-evaluated in `decisions.yaml` / `decisions.d/`.
 
-## Quick Start (`vpp` 16-Subcommand CLI)
+## Quick Start (`vpp` 17-Subcommand CLI)
 
 Bootstrap a repeatable workspace once with `vpp init` so `vpp.toml` stores safe local defaults (`db`, `assets`, `decisions`, `profile`, `output_dir`, `default_export_format`, and `gui_port`)—no repeated path flags on Day-2 commands, while the core install already includes the built-in zero-dependency `vpp gui` browser workbench (`vulnparse-pin[ui]` is optional only for SSH/headless `vpp ui`).
 

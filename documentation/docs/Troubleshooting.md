@@ -1,6 +1,6 @@
 # Troubleshooting
 
-This guide helps diagnose and resolve common runtime, permission, cache, CLI, GitOps overlay, VEX, HTTP workbench, MCP, and TUI issues in VulnParse-Pin **v2.2.1**.
+This guide helps diagnose and resolve common runtime, permission, cache, CLI, GitOps overlay, VEX, HTTP workbench, MCP, and TUI issues in VulnParse-Pin **v2.3.0**.
 
 ## Fast Triage Flow
 
@@ -39,7 +39,7 @@ When VulnParse-Pin stops a command to protect your data or accuracy, it prints a
 
 ---
 
-## v2.2.1 Common Issues & Fixes
+## v2.3.0 Common Issues & Fixes
 
 ### 1. DuckDB `.vpp.db` Symlink or Permission (`0o600` / `0o700`) Errors
 
