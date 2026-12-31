@@ -1,8 +1,8 @@
 # Workflow Examples
 
-This guide provides plain-English, end-to-end recipes for **VulnParse-Pin v2.2.1 (`vpp`)** across all six operational workflows—from a 60-second solo triage demo to scoped AI coding agents, VEX-enforced CI gates, zero-server GitOps teams, Cloud OCSF + 11-source CMDB pipelines, and federal/air-gapped enclaves.
+This guide provides plain-English, end-to-end recipes for **VulnParse-Pin v2.3.0 (`vpp`)** across all six operational workflows—from a 60-second solo triage demo to scoped AI coding agents, VEX-enforced CI gates, zero-server GitOps teams, Cloud OCSF + 11-source CMDB pipelines, and federal/air-gapped enclaves.
 
-All 16 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`, `init`, `config`) pair directly with the runnable configs, CI templates, and shell scripts in [`examples/`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/README.md).
+All 17 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `simulate`, `assets`, `triage`, `jira`, `init`, `config`) pair directly with the runnable configs, CI templates, and shell scripts in [`examples/`](https://github.com/NullEgress/VulnParse-Pin/blob/main/examples/README.md).
 
 > **Honest Reachability Boundary:** `vpp` evaluates **Network & Operational Reachability** using confirmed Nmap open ports (`--nmap`), declarative `assets.yaml` / `assets.d/` exposure rules, OpenVEX/CycloneDX VEX claims (`--vex`), `ACI@2.0` / `ACI@3.0` capability inference, and `detection_mode` Signal Reliability weighting. It does **not** perform AST source-code call-graph reachability or eBPF kernel execution tracing.
 
@@ -11,7 +11,7 @@ All 16 CLI subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`,
 | Operational Domain | What It Solves | Primary Subcommands |
 | --- | --- | --- |
 | **1. Daily Analyst, Solo SecOps, Pentester & MSP Triage** | Bootstrap zero-flag workspaces, collapse noisy multi-scanner exports, model patch impact interactively, and deliver client roadmaps & QBRs offline | `vpp init`, `vpp config show`, `vpp demo`, `vpp gui`, `vpp ui`, `vpp simulate`, `vpp scan`, `vpp export` |
-| **2. Scoped MCP & AI Coding / Remediation Agents** | Give IDE/coding agents a read-only policy rail or least-privilege handoffs with prompt-injection sanitization and post-patch verification | `vpp mcp`, `vpp export --format agent-pr-bundle`, `vpp diff --verify-handoff` |
+| **2. Scoped MCP, Remediation Handoffs & Jira Sync** | Give IDE/coding agents a read-only policy rail or least-privilege handoffs, sync tickets idempotently to Jira REST API v3, and verify closure | `vpp mcp`, `vpp export --format agent-pr-bundle`, `vpp jira`, `vpp diff --verify-handoff` |
 | **3. CI/CD & DevSecOps Pipelines (GitHub Actions & GitLab CI)** | Gate PRs/MRs on SARIF, Cloud OCSF, OpenVEX/CycloneDX (`VEX_CONFLICT_OVERRIDE`), and stale waivers without blocking on noise | `vpp init --check`, `vpp config show`, `vpp scan`, `vpp verify`, `vpp diff --fail-on ... --output-pr-comment` |
 | **4. Multi-User Team GitOps Collaboration (`assets.d/` & `decisions.d/`)** | Eliminate YAML merge conflicts by reviewing small per-asset and per-waiver fragments in Git PRs with fail-closed safety | `vpp init`, `vpp defer`, `vpp defer --fragment-dir`, `vpp gui`, `vpp scan --assets ... --decisions ...` |
 | **5. Cloud CSPM (OCSF `2002`/`2003`) & Enterprise CMDB Pipelines** | Fuse AWS/GCP/Azure OCSF streams with 11 CMDB/cloud inventory compilers and catch Shadow IT automatically | `pull_cmdb_snapshot.py`, `vpp assets compile\|audit\|bootstrap`, `vpp scan` |
@@ -208,6 +208,52 @@ vpp diff wave1 wave2 \
 
 If every targeted finding is resolved and zero new `P1` or CISA KEV regressions appear on touched assets, `vpp diff` reports **`VERIFIED_CLOSED`** (`exit 0`). Incomplete fixes (`PARTIALLY_CLOSED`, `UNRESOLVED`), new regressions (`REGRESSED_OR_NEW_EXPOSURE`), or missing Wave 2 targets fail closed with `exit 2`.
 
+### Stateless Jira Handoff & Closed-Loop Ticket Verification (CLI & GUI)
+
+Sync prioritized patch groups directly to Jira Cloud or Jira Data Center (install optional `vulnparse-pin[jira]` for OS keyring storage, or export `JIRA_API_TOKEN` for CI):
+
+```bash
+# 1. One-time workspace setup (interactive on TTY; non-interactive example shown for CI)
+export JIRA_API_TOKEN="replace-with-jira-api-token"
+vpp jira init --non-interactive \
+  --base-url https://acme.atlassian.net \
+  --email secops@acme.com \
+  --project SEC \
+  --auth-mode env
+
+# 2. Import plain owners.csv rules (optional: export unified rules to assets.d/ YAML)
+vpp jira owners import owners.csv --db .vpp.db
+vpp jira owners export --db .vpp.db --format yaml --output assets.d/50-jira-owners.yaml
+
+# 3. Preview read-only sync plan, then push non-interactively with an auditable 0o600 SHA-256 receipt
+vpp jira push --db .vpp.db --assets assets.d/ --dry-run
+vpp jira push --db .vpp.db --assets assets.d/ --yes --receipt-out out/jira_sync_receipt.json
+
+# 4. After patching and scanning Wave 2, generate verification diff JSON and reconcile Jira tickets
+vpp scan scans/wave2.sarif --assets assets.d/ --decisions decisions.d/ \
+  --db .vpp.db --run-id wave2 --baseline-run-id wave1
+vpp diff wave1 wave2 --db .vpp.db \
+  --verify-handoff out/handoff_kev/handoff.json \
+  --output-json out/verify_diff.json
+vpp jira push --db .vpp.db --run-id wave1 \
+  --handoff out/handoff_kev/handoff.json \
+  --verify-diff out/verify_diff.json \
+  --yes --receipt-out out/jira_verify_receipt.json
+```
+
+*(For RFC 1918 / ULA private HTTPS Jira Data Center endpoints, add `--allow-private-jira` on `vpp jira init`, `vpp jira push`, or `vpp gui`, and set `VPP_JIRA_CA_BUNDLE` if using a private CA. Auto-close is blocked automatically whenever a target asset is missing (`UNVERIFIED_ASSET_MISSING`) or BOD 26-04 3-day forensic triage lacks `CLEAN_NO_IOC_DETECTED` attestation.)*
+
+To manage tickets and daily remediation workflows visually in the browser workbench instead of the CLI:
+
+```bash
+vpp gui --db .vpp.db --assets assets.d/ --allow-write
+```
+
+1. **Drop & Diff (Overlay #2):** Click **Drop & Diff Scan** (or drag up to `10` scan files—`.csv`, `.json`, `.jsonl`, `.nessus`, `.sarif`, `.xml`, max `50 MiB`/file and `100 MiB` total) to ingest a follow-up scan strictly offline and view the baseline delta banner.
+2. **Unassigned Assets Bulk Routing (Overlay #4):** Click the **`<N> Unassigned Hosts`** pill to group unowned hosts by subnet, prefix, or direct match and save reusable `gui_memory` owner rules in bulk.
+3. **Sprint Budget Simulator -> Jira (Overlay #3):** Check patch groups while watching live **Sprint Patches**, **KEVs Eliminated**, **Findings Collapsed**, and **Risk Reduction** totals, then click **Send Selected Sprint to Jira** to preview, optionally import `owners.csv`, and confirm the push.
+4. **Zombie-Ticket Reconciliation (Overlay #5):** If a Jira ticket marked `Done` reappears as active in the latest scan, review the alert banner and click **Reopen Tickets with Scan Evidence** to run a strictly `REOPEN`-only sync with zero ticket creates, updates, or closes.
+
 ### Remote HTTP MCP & GUI Behind an Authenticating Reverse Proxy
 
 Whenever you expose `vpp mcp --transport streamable-http` or `vpp gui` over a network interface (or non-loopback host), require Bearer authentication with `--auth-token-env` and pin accepted `Host`/`Origin` headers with `--allowed-host`:
@@ -345,7 +391,7 @@ vpp scan scans/trivy.sarif --assets assets.d/ --decisions decisions.d/ --db .vpp
 vpp diff --db .vpp.db --decisions decisions.d/ --fail-on stale-assumption --output-md out/waiver_drift.md
 ```
 
-- **GUI Read-Only Fragment Helper:** Even when `vpp gui` runs in **default read-only mode** (without `--allow-write`), analysts can open a finding and click **Copy GitOps Fragment YAML** to validate predicates and copy clean `decisions.d/<id>.yaml` YAML in memory with zero disk or database writes.
+- **GUI Dismiss / Snooze & Fragment Helper (Overlay #1):** Even when `vpp gui` runs in **default read-only mode** (without `--allow-write`), analysts can open a finding and click **Copy GitOps Fragment YAML** to validate predicates and copy clean `decisions.d/<id>.yaml` YAML in memory with zero disk or database writes. With `--allow-write`, use the **Dismiss / Snooze Drawer** (**Dismiss (OpenVEX)** or **Snooze 30d**, `1..365` days) to persist workspace-scoped rows into `gui_decisions`, then click **Export GitOps YAML** or **Export OpenVEX JSON** (`GET /api/workflows/decisions/export?format=yaml|openvex`) to download `vpp_gui_decisions.yaml` or OpenVEX v0.2.0 JSON for PR review.
 - **Fail-Closed Conflict & Size Safety:** Duplicate decision IDs or conflicting `defaults` keys across fragments abort immediately instead of silently picking a winner. Symlinked directories/files, fragments over `32 MiB`, and directories over `64 MiB` are rejected fail-closed.
 - **Optimistic Concurrency Control:** When updating a shared file or overlay directory directly, pass `--expected-sha256 <sha256>` on `vpp defer`, pass `expected_decisions_sha256` / `expected_sha256` on `vpp mcp` (`vpp_propose_deferral`), or send `ETag` / `If-Match` headers (and `expected_decisions_sha256` / `expected_assets_sha256` body keys) in `vpp gui`. If someone else updated the policy first, `vpp` aborts or returns **HTTP `409 Conflict`** rather than silently overwriting their work.
 
@@ -458,8 +504,9 @@ vpp scan scans/nessus.xml scans/trivy.sarif \
   --output-dossier out/federal/dossier \
   --runmanifest-mode expanded
 
-# Export audit-profile CSV (formula-injection sanitization enabled by default) & verify RunManifest
+# Export audit-profile CSV (formula-injection sanitization enabled by default), standalone Auditor & Exec Packet, & verify RunManifest
 vpp export --db federal.vpp.db --format csv --csv-profile audit --output out/federal/bod_26_04_audit.csv
+vpp export --db federal.vpp.db --format audit-packet --output out/federal/audit_packet_bod_26_04.html
 vpp verify out/federal/bod_26_04_runmanifest.json
 ```
 

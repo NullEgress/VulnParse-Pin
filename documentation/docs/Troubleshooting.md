@@ -1,6 +1,6 @@
 # Troubleshooting
 
-This guide helps diagnose and resolve common runtime, permission, cache, CLI, GitOps overlay, VEX, HTTP workbench, MCP, and TUI issues in VulnParse-Pin **v2.2.1**.
+This guide helps diagnose and resolve common runtime, permission, cache, CLI, GitOps overlay, VEX, HTTP workbench, MCP, and TUI issues in VulnParse-Pin **v2.3.0**.
 
 ## Fast Triage Flow
 
@@ -27,14 +27,19 @@ When VulnParse-Pin stops a command to protect your data or accuracy, it prints a
 | `VPP_VEX_CONFLICT_OVERRIDE` | Vendor VEX `not_affected` claim conflicts with active CISA KEV, BOD 26-04 `P1`, or active DAST/exploit evidence. | Finding stays active and a ledger event is recorded. Inspect it in `vpp gui` (Finding Inspector) or `vpp verify <runmanifest.json>`, or record a signed `vpp defer`. |
 | `VPP_OFFLINE_INTEL_CACHE_MISSING` | Strict `--offline` mode cannot find the required local threat-intel cache. | Run `vpp intel sync --feed <feed>` on a connected host and transfer the cache, or pass the matching local import flag (for example `--kev-feed`, `--epss-feed`, `--nvd`, `--exploit-db`, `--ghsa`, `--osv`, `--vulncheck-kev`, or `--euvd`). |
 | `VPP_OFFLINE_INTEL_CACHE_STALE` | Local threat-intel cache exists in `--offline` mode but is older than the freshness threshold. | Refresh on a connected host (`vpp intel sync --feed <feed>`) and transfer it, or pass a newer local snapshot flag (check `vpp intel status`). |
-| `VPP_CONFIG_PRIVILEGED_KEY` | `vpp.toml` contains a privileged or safety-relaxing key (such as `allow_write`, `mcp_scopes`, `host`, or `auth_token_env`). | Remove that key from `vpp.toml` and pass it explicitly via CLI or environment variables (or bypass with `--no-config`). |
+| `VPP_CONFIG_PRIVILEGED_KEY` | `vpp.toml` contains a privileged or safety-relaxing key (such as `allow_write`, `mcp_scopes`, `host`, `auth_token_env`, `jira`, `jira_*`, or `allow_private*`). | Remove that key from `vpp.toml` and pass it explicitly via CLI or environment variables (or bypass with `--no-config`). |
 | `VPP_CONFIG_UNKNOWN_KEY` / `VPP_CONFIG_*` | `vpp.toml` has an unknown key, invalid type/value, path escape, symlink, hardlink, world-writable mode, collision, or exceeds `1 MiB` / depth `64`. | Follow the printed fix, check allowed keys in [Configs](Configs.md), and run `vpp init --check` (or temporarily pass `--no-config`). |
 | `VPP_INIT_*` | `vpp init` hit an invalid persona/input/path, existing file without `--force`, type/path collision, or validation error. | Re-run with valid relative non-overlapping paths (or pass `--force` only when overwriting existing starter files intentionally). |
-| `VPP_NON_TTY_INTERACTIVE_BLOCKED` | `vpp defer` or `vpp init` lacked required flags on a non-TTY/CI stdin (or with `--non-interactive`). | Immediate exit code `2` prevents CI hangs. Pass all required flags explicitly (for example `vpp init --non-interactive --persona sysadmin` or full `vpp defer --asset ... --id ... --status ... --rationale ... --owner ...`). |
+| `VPP_NON_TTY_INTERACTIVE_BLOCKED` | `vpp defer`, `vpp init`, `vpp jira init`, or `vpp jira push` lacked required flags on a non-TTY/CI stdin (or with `--non-interactive`). | Immediate exit code `2` prevents CI hangs. Pass all required flags explicitly (for example `vpp init --non-interactive --persona sysadmin`, `vpp jira init --non-interactive --base-url ... --email ... --project ... --auth-mode env`, `vpp jira push --yes` or `--dry-run`, or full `vpp defer --asset ... --id ... --status ... --rationale ... --owner ...`). |
+| `VPP_JIRA_OFFLINE_BLOCKED` | Outbound Jira sync or configuration was attempted while `--offline` mode is active (from CLI or `vpp.toml`). | Re-run without `--offline` (or set `offline = false` in `vpp.toml` / pass `--no-config`) on a networked host. |
+| `VPP_JIRA_SSRF_BLOCKED` | Jira base URL or resolved IP was rejected by HTTPS-only, DNS-pinned SSRF egress policy (non-HTTPS, redirects, loopback, cloud IMDS, invalid path/query/fragment, or private IP without opt-in). | Use a public HTTPS Jira URL (`https://<org>.atlassian.net`). For RFC 1918 (`10/8`, `172.16/12`, `192.168/16`) or IPv6 ULA Jira Data Center hosts, explicitly pass `--allow-private-jira` (loopback and cloud IMDS remain blocked). |
+| `VPP_JIRA_AUTH_MISSING` | Jira API token was not found for the configured `auth_mode` (`keyring` or `env`). | Install optional keyring support (`pip install "vulnparse-pin[jira]"`) and re-run `vpp jira init`, or export `JIRA_API_TOKEN=<token>` and pass `--auth-mode env`. |
+| `VPP_JIRA_CIRCUIT_BREAKER` | Planned Jira issue creations exceeded `max_create` (default `25`, range `1..500`); sync aborted with zero writes. | Review the plan with `vpp jira push --dry-run`, narrow your handoff scope, or explicitly raise the limit with `vpp jira push --max-create <N>`. |
+| `VPP_JIRA_NOT_CONFIGURED` | No Jira connection configuration exists yet in the workspace `.vpp.db`. | Run `vpp jira init` (or open **Send to Jira** in `vpp gui --allow-write`) to configure your Jira URL, account email, and default project. |
 
 ---
 
-## v2.2.1 Common Issues & Fixes
+## v2.3.0 Common Issues & Fixes
 
 ### 1. DuckDB `.vpp.db` Symlink or Permission (`0o600` / `0o700`) Errors
 
@@ -55,7 +60,7 @@ When VulnParse-Pin stops a command to protect your data or accuracy, it prints a
 - `PermissionError` or path policy errors when running write-capable commands such as `vpp scan`, `vpp demo`, `vpp defer`, `vpp intel sync`, or `vpp ml calibrate`/`train` in containers (`--read-only` rootfs), restricted CI runners, or systemd services where `$HOME` / `~/.local/share` is non-writable.
 
 **Behavior & Fixes:**
-- **Read-only subcommands automatically fall back:** `vpp ui`, `vpp export`, `vpp diff`, `vpp simulate`, `vpp verify`, `vpp assets audit`, `vpp intel status`, and `vpp ml status` automatically fall back to packaged default configs and stderr logging when `$HOME` or `XDG_DATA_HOME` is read-only (while still failing closed if any existing config file is a symlink or contains corrupt YAML/JSON). `vpp ui` also starts cleanly against read-only `--db` and `--decisions` targets while blocking interactive `f` deferral writes on read-only workspaces.
+- **Read-only subcommands automatically fall back:** `vpp ui`, `vpp export`, `vpp diff`, `vpp simulate`, `vpp verify`, `vpp assets audit`, `vpp jira`, `vpp intel status`, and `vpp ml status` automatically fall back to packaged default configs and stderr logging when `$HOME` or `XDG_DATA_HOME` is read-only (while still failing closed if any existing config file is a symlink or contains corrupt YAML/JSON). `vpp ui` also starts cleanly against read-only `--db` and `--decisions` targets while blocking interactive `f` deferral writes on read-only workspaces.
 - **Write-capable commands (`scan`, `demo`, `defer`, `intel sync`, `ml calibrate`/`train`):** Pass `--portable` (`-P`) or set `VULNPARSE_PIN_PORTABLE=1` inside a writable working directory so VulnParse-Pin writes configs, caches, and logs under `./data`.
 - Alternatively, mount a writable volume and set `HOME=/work` or `XDG_DATA_HOME=/work/xdg`.
 - Note: `vpp verify <runmanifest.json>` is **strictly read-only by default** and does not write to `$HOME` or `XDG_DATA_HOME` unless you explicitly pass a custom `--log-file`.

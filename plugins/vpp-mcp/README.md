@@ -2,7 +2,7 @@
 
 [![vpp-mcp MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/NullEgress/VulnParse-Pin/badges/score.svg)](https://glama.ai/mcp/servers/NullEgress/VulnParse-Pin)
 
-Local-first MCP server and interactive browser workbench (`ui://vpp/workbench.html`) for VulnParse-Pin v2.2.1. Connect AI assistants or IDE agents directly to your local `.vpp.db` workspace without exposing raw SQL or sending scan data to external services.
+Local-first MCP server and interactive browser workbench (`ui://vpp/workbench.html`) for VulnParse-Pin v2.3.0. Connect AI assistants or IDE agents directly to your local `.vpp.db` workspace without exposing raw SQL or sending scan data to external services.
 
 ## Security Model
 
@@ -70,7 +70,7 @@ This repository ships ready-to-use manifests for MCP registries and desktop/IDE 
 
 ## Interactive 8-Tab Workbench (`ui://vpp/workbench.html`)
 
-VulnParse-Pin ships a zero-CDN, self-contained 8-tab HTML workbench shared across three modes: **MCP App (`mcp`)** inside compatible AI hosts, **local browser GUI (`vpp gui`)**, and **offline `simulator-html` exports**:
+VulnParse-Pin ships a zero-CDN, self-contained 8-tab HTML workbench shared across three modes: **MCP App (`mcp`)** inside compatible AI hosts, **local browser GUI (`vpp gui`)** (which adds the **Send to Jira** modal and six loopback workflow overlays: Dismiss/Snooze drawer with YAML/OpenVEX export, offline Drop & Diff, sticky Sprint Budget Simulator bar, Unassigned Assets bulk-assign modal, Zombie-Ticket reconciliation banner, and Auditor & Exec Packet export), and **offline `simulator-html` exports**:
 
 1. **Overview** — Run KPIs (including clickable Active Waivers and Invalidated Waivers), SLA distribution bars, risk burn-down preview, the **3-Day Forensic Triage Readiness (BOD 26-04)** card (`vpp_list_triage_runs` / `GET /api/triage-runs`), and Pre-KEV emerging threat alerts.
 2. **What-If Simulator** — Interactive `Remediation@1.0` action selection, preset goals (`Top 3`, `Clear KEVs`, `Clear 3-Day`, `80% Risk Cut`), burn-down charts, and **Handoff Builder** modal (`vpp gui`).

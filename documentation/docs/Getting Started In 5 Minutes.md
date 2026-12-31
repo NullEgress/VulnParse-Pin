@@ -1,6 +1,6 @@
 # Getting Started In 5 Minutes
 
-This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready Decision Defense Dossier, an Executive Client Roadmap, an interactive Remediation Simulator, a browser or terminal workbench, and a verified `RunManifest` in VulnParse-Pin **v2.2.1** (`Apache-2.0`). Prefer video walkthroughs? Watch the [3-minute Flagship Overview and 17-episode Tutorials Hub](https://vulnparse-pin.com/tutorials).
+This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready Decision Defense Dossier, an Executive Client Roadmap, an interactive Remediation Simulator, an Auditor & Executive Packet (`audit-packet`), a browser or terminal workbench, and a verified `RunManifest` in VulnParse-Pin **v2.3.0** (`Apache-2.0`). Prefer video walkthroughs? Watch the [3-minute Flagship Overview and 17-episode Tutorials Hub](https://vulnparse-pin.com/tutorials).
 
 > [!TIP]
 > **Pick Your 5-Minute Role Profile:** Want a tailored copy-paste workflow for your exact job function? Jump straight to:
@@ -12,7 +12,7 @@ This guide gets you from zero to a persisted `.vpp.db` workspace, an audit-ready
 
 ## 1) Install
 
-The core install (`vulnparse-pin`) already includes the **full 16-subcommand CLI**, the **default zero-dependency local browser workbench (`vpp gui`)**, offline ML inference (`ACI@3.0`, `Pre-KEV`, and `triage_archetype@1.0` / `triage_archetype_v1_core`), `Remediation@1.0`, CISA BOD 26-04 3-day forensic triage (`vpp triage`), and the stdlib MCP server (`vpp mcp`):
+The core install (`vulnparse-pin`) already includes the **full 17-subcommand CLI**, the **default zero-dependency local browser workbench (`vpp gui`, with 6 workflow overlays and Send to Jira)**, stateless Jira handoff (`vpp jira`), offline ML inference (`ACI@3.0`, `Pre-KEV`, and `triage_archetype@1.0` / `triage_archetype_v1_core`), `Remediation@1.0`, CISA BOD 26-04 3-day forensic triage (`vpp triage`), and the stdlib MCP server (`vpp mcp`):
 
 ```bash
 pipx install vulnparse-pin
@@ -45,7 +45,7 @@ See [Installation](Installation.md) for environment variables, virtual environme
 
 ## 2) Run the 2-Second Offline Demo (`vpp demo`)
 
-Experience the full v2.2.1 pipeline 100% offline using the bundled multi-scanner demo pack (Nessus XML + Trivy SARIF + Nuclei JSONL + Semgrep SARIF + Nmap XML + `assets.yaml` + `decisions.yaml` + miniature threat-intel snapshot):
+Experience the full v2.3.0 pipeline 100% offline using the bundled multi-scanner demo pack (Nessus XML + Trivy SARIF + Nuclei JSONL + Semgrep SARIF + Nmap XML + `assets.yaml` + `decisions.yaml` + miniature threat-intel snapshot):
 
 ```bash
 # Opens the Textual terminal UI (if [ui] is installed)
@@ -175,9 +175,15 @@ Export a cryptographically sealed remediation handoff bundle for your engineerin
 # Export an Agent-PR handoff bundle for clearing all KEV findings
 vpp export --db .vpp.db --format agent-pr-bundle --goal clear-kev -o out/handoff_bundle
 
+# Export a standalone, print-ready offline Auditor & Executive Packet (12th export format, zero scripts)
+vpp export --db .vpp.db --format audit-packet -o out/audit_packet.html
+
 # Compare two runs and fail CI (exit 2) on stale assumptions or unverified handoffs
 vpp diff --db .vpp.db --decisions decisions.yaml --fail-on stale-assumption
 vpp diff baseline-run retest-run --db .vpp.db --verify-handoff out/handoff_bundle/handoff.json --fail-on handoff-unverified
+
+# Optional: push patch-group tickets idempotently to Jira (requires JIRA_API_TOKEN or vulnparse-pin[jira])
+# vpp jira init && vpp jira owners import owners.csv && vpp jira push --dry-run
 ```
 
 Verify a `RunManifest` and its listed output artifact SHA-256 digests in read-only mode:
@@ -202,7 +208,7 @@ For the underlying pass DAG, database tables, and schema contracts, see [Archite
 
 - [BOD 26-04 Forensic Triage Tutorial](BOD%2026-04%20Forensic%20Triage%20Tutorial.md) — Step-by-step CISA BOD 26-04 3-day pre-patch forensic collection, IOC analysis, bundle verification, and waiver gating (`vpp triage plan|pack|verify`)
 - [Operator Tutorial](Operator%20Tutorial.md) — End-to-end engineering walkthrough (multi-scanner fusion, 5-tier `assets.yaml`, `vpp assets`, `Scoring@3.0` + `BOD 26-04`, `Remediation@1.0` / `vpp simulate`, `vpp gui` & `vpp ui`, drift gates, dossiers, and air-gapped/container ops)
-- [Usage](Usage.md) — Authoritative reference for all 16 subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `assets`, `simulate`, `triage`, `init`, `config`), flags, and exit codes
+- [Usage](Usage.md) — Authoritative reference for all 17 subcommands (`scan`, `demo`, `diff`, `ui`, `gui`, `export`, `verify`, `defer`, `intel`, `ml`, `mcp`, `assets`, `simulate`, `triage`, `init`, `config`, `jira`), flags, and exit codes
 - [Workflow Examples](Workflow%20Examples.md) — End-to-end MSSP, air-gapped, CI, `vpp assets`, `vpp simulate`, and scheduled drift workflows
 - [Deployment Options](Deployment%20Options.md) — `vpp gui`, Docker, Docker Compose, Kubernetes CronJob, and systemd units
 - [Output Interpretation](Output%20Interpretation.md) — Reading Dossiers, Roadmaps, Remediation Plans, Simulator HTML, `score_trace`, SSVC paths, and `RunManifest`
@@ -211,7 +217,7 @@ For the underlying pass DAG, database tables, and schema contracts, see [Archite
 
 ## 5-Minute Checklist
 
-- [ ] Install `vulnparse-pin` (includes the 16-subcommand CLI and `vpp gui`); add `[ui]` only for `vpp ui` over SSH/headless terminals
+- [ ] Install `vulnparse-pin` (includes the 17-subcommand CLI and `vpp gui`); add `[ui]` only for `vpp ui` over SSH/headless terminals (or `[jira]` for OS keyring Jira token storage)
 - [ ] Run `vpp demo --gui` (or `vpp demo`) and explore `.vpp-demo.db` and `vpp_demo_output/remediation_simulator.html`
 - [ ] Run `vpp init` to create `vpp.toml` and starter `assets.d/` + `decisions.d/` overlays, then run `vpp scan` and `vpp gui`
 - [ ] Run `vpp simulate` or `vpp export --format remediation-md` to inspect minimum-patch remediation actions

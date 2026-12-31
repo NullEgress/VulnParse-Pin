@@ -84,6 +84,9 @@ _EXACT_FILE_OPTIONS = frozenset({
     "--archive",
     "--triage-manifest",
     "--emit-decision-fragment",
+    "--handoff",
+    "--verify-diff",
+    "--receipt-out",
 })
 
 _NO_VALUE_ACTION_TYPES = (

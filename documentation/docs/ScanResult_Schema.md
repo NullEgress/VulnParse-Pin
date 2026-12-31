@@ -1,15 +1,15 @@
 # ScanResult, DuckDB, and Context Schemas
 
-VulnParse-Pin **v2.2.1** (`Apache-2.0`) persists every scan run in a **17-table DuckDB workspace (`.vpp.db`)** and validates JSON exports, asset inventories, triage decisions, remediation handoffs, BOD 26-04 triage playbooks/evidence manifests, and manifests with **JSON Schema Draft 2020-12** contracts under `src/vulnparse_pin/core/schemas/`.
+VulnParse-Pin **v2.3.0** (`Apache-2.0`) persists every scan run in a **21-table DuckDB workspace (`.vpp.db`)** (additive migration from `17` tables in `v2.2.1`) and validates JSON exports, asset inventories, triage decisions, remediation handoffs, BOD 26-04 triage playbooks/evidence manifests, and manifests with **JSON Schema Draft 2020-12** contracts under `src/vulnparse_pin/core/schemas/`.
 
 > [!NOTE]
 > This page documents `vpp`'s **output** `ScanResult` JSON schema, DuckDB workspace tables, and context/handoff contracts (`assets.yaml`/`assets.d/`, `decisions.yaml`/`decisions.d/`, `RemediationHandoff@1.0`). For supported **input** scanner formats, XML tags, OCSF events, VEX inputs, and CSV columns accepted by `vpp scan`, see [Input Scan Schemas](Input_Scan_Schemas.md).
 
 ---
 
-## 1. DuckDB Workspace Schema (`.vpp.db` — 17 Tables)
+## 1. DuckDB Workspace Schema (`.vpp.db` — 21 Tables)
 
-Defined in `src/vulnparse_pin/storage/schema.sql` and managed by `VppDatabase` (`src/vulnparse_pin/storage/db.py`) and `src/vulnparse_pin/storage/repositories.py` (with automatic idempotent `ensure_v21_schema()` migration for existing `v2.0.x` / `v2.1.x` workspaces):
+Defined in `src/vulnparse_pin/storage/schema.sql` and managed by `VppDatabase` (`src/vulnparse_pin/storage/db.py`) and `src/vulnparse_pin/storage/repositories.py` (with automatic idempotent `ensure_v21_schema()` migration for existing `v2.0.x` / `v2.1.x` / `v2.2.x` workspaces, adding the 4 `v2.3.0` Jira/workflow tables below):
 
 | Table | Primary Key | Purpose |
 | --- | --- | --- |
@@ -30,6 +30,10 @@ Defined in `src/vulnparse_pin/storage/schema.sql` and managed by `VppDatabase` (
 | `remediation_handoffs` | `(run_id, handoff_id)` | Sealed `RemediationHandoff@1.0` contracts (`created_at_utc`, `schema_version`, `selector_json`, `action_ids_json`, `target_finding_ids_json`, `target_asset_ids_json`, `projected_findings_closed`, `projected_risk_reduced`, `payload_sha256`, `handoff_json`, `bundle_path`, `metadata_json`) |
 | `vex_statements` | `(run_id, statement_id)` | Validated OpenVEX v0.2.0 / CycloneDX 1.5/1.6 VEX statements (`source_format`, `document_id`, `document_sha256`, `source_file`, `vuln_id`, `status`, `justification`, `impact_statement`, `action_statement`, `timestamp`, `product_purls_json`, `product_refs_json`, `asset_selectors_json`, `author`, `valid_for_suppression`, `validation_note`, `requires_subcomponent_purl`) |
 | `triage_runs` | `(run_id, triage_id)` | BOD 26-04 3-day forensic triage runs (`triage_id`, `run_id`, `handoff_id`, `created_at_utc`, `updated_at_utc`, `schema_version`, `status`, `verdict`, `selector_json`, `target_asset_ids_json`, `target_finding_ids_json`, `playbook_ids_json`, `routing_trace_json`, `plan_sha256`, `manifest_sha256`, `plan_json`, `manifest_json`, `bundle_path`, `ioc_hit_count`, `metadata_json`) |
+| `jira_config` | `id` (`CHECK (id = 1)`) | Non-secret Jira connection & default workflow preferences (`base_url`, `user_email`, `auth_mode`, `default_project`, `default_issue_type`, `reopen_status`, `close_status`, `max_create`, `auto_reopen`, `auto_close`, `updated_at`) — never stores Jira API tokens |
+| `owner_routing` | `rule_id` | Unified Jira owner routing rules compiling `assets.d/` YAML, `owners.csv`, and GUI "Remember Owner" edits (`source`, `match_type`, `match_pattern`, `jira_project`, `owner_email`, `owner_account_id`, `issue_type`, `components_json`, `labels_json`, `specificity`, `updated_at`) |
+| `jira_sync_receipts` | `receipt_id` | Auditable SHA-256-stamped Jira sync receipts (`run_id`, `handoff_sha256`, `vpp_id`, `remediation_action_key`, `jira_project`, `jira_key`, `action`, `payload_hash`, `detail`, `synced_at`) |
+| `gui_decisions` | `decision_id` | Workspace-scoped GUI Dismiss (OpenVEX `not_affected`) & Snooze decisions (`mode`, `run_id`, `finding_id`, `asset_id`, `asset_pattern`, `cve_or_rule_id`, `package_purl`, `status`, `vex_justification`, `rationale`, `owner`, `created_at_utc`, `expires_at_utc`, `assumptions_json`, `conflict_override`, `conflict_reason`, `updated_at`) |
 
 ---
 

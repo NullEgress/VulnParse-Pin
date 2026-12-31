@@ -970,21 +970,46 @@ class TriageDecisionPass(Pass):
 
     def _run_duckdb(self, ctx: "RunContext", db: Any, run_id: str) -> DerivedPassResult:
         from vulnparse_pin.storage.repositories import _db_transaction, _table_exists, ensure_v21_schema
+        from vulnparse_pin.storage.workflow_repository import (
+            build_merged_vex_registry_with_gui,
+            load_gui_decisions_as_registry,
+        )
 
         conn = _resolve_duckdb_conn(db)
         if conn is None:
             raise TypeError(f"Expected VppDatabase or DuckDBPyConnection, got {type(db).__name__}")
         ensure_v21_schema(conn)
         profile = self._resolve_profile(ctx, conn, run_id)
-        registry = self._resolve_decisions_registry(ctx)
+        registry = load_gui_decisions_as_registry(conn, self._resolve_decisions_registry(ctx))
         has_registry = bool(registry is not None and getattr(registry, "entries", None))
         vex_registry = self._resolve_vex_registry(ctx)
         loaded_vex_from_db = False
         if vex_registry is None:
             vex_registry = load_vex_registry_from_db(conn, run_id)
             loaded_vex_from_db = vex_registry is not None
-        if vex_registry is not None and not loaded_vex_from_db:
-            _persist_vex_registry_to_db(db, run_id, vex_registry, only_if_missing=True)
+        merged_vex = build_merged_vex_registry_with_gui(conn, run_id, vex_registry)
+        gui_vex_added = (
+            merged_vex is not None
+            and (
+                vex_registry is None
+                or len(merged_vex) != (len(vex_registry) if hasattr(vex_registry, "__len__") else 0)
+                or getattr(merged_vex, "aggregate_sha256", "") != getattr(vex_registry, "aggregate_sha256", "")
+            )
+        )
+        if merged_vex is not None:
+            vex_registry = merged_vex
+            if not loaded_vex_from_db or gui_vex_added:
+                _persist_vex_registry_to_db(db, run_id, vex_registry, only_if_missing=not gui_vex_added)
+        else:
+            # All previous DB gui_openvex statements were deleted/replaced leaving 0 VEX statements
+            if loaded_vex_from_db and vex_registry is not None and any(
+                s.source_format == "gui_openvex" for s in vex_registry.statements
+            ):
+                with _db_transaction(db) as tx_conn:
+                    if _table_exists(tx_conn, "vex_statements"):
+                        tx_conn.execute("DELETE FROM vex_statements WHERE run_id = ?", [run_id])
+                    tx_conn.execute("UPDATE runs SET vex_sha256 = NULL WHERE run_id = ?", [run_id])
+            vex_registry = None
         has_vex = bool(
             vex_registry is not None
             and (len(vex_registry) > 0 if hasattr(vex_registry, "__len__") else True)

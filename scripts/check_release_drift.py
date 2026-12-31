@@ -238,6 +238,8 @@ REQUIRED_TRACKED_FILES = (
     "src/vulnparse_pin/resources/playbooks/appliance_ivanti_connect_secure.yaml",
     "src/vulnparse_pin/resources/playbooks/windows_os_baseline.yaml",
     "src/vulnparse_pin/resources/playbooks/linux_os_baseline.yaml",
+    "src/vulnparse_pin/ui/assets/vpp-jira.js",
+    "src/vulnparse_pin/ui/assets/vpp-workflows.js",
 )
 
 STATIC_0644_ASSETS = (
@@ -301,6 +303,8 @@ STATIC_0644_ASSETS = (
     "src/vulnparse_pin/resources/playbooks/appliance_ivanti_connect_secure.yaml",
     "src/vulnparse_pin/resources/playbooks/windows_os_baseline.yaml",
     "src/vulnparse_pin/resources/playbooks/linux_os_baseline.yaml",
+    "src/vulnparse_pin/ui/assets/vpp-jira.js",
+    "src/vulnparse_pin/ui/assets/vpp-workflows.js",
 )
 
 

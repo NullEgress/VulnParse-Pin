@@ -1,6 +1,6 @@
 # Extension Playbooks
 
-This guide provides step-by-step playbooks for extending VulnParse-Pin **v2.2.1** (`Apache-2.0`) while keeping streaming memory bounded, DuckDB workspaces safe across upgrades, and runtime dependencies free of copyleft packages.
+This guide provides step-by-step playbooks for extending VulnParse-Pin **v2.3.0** (`Apache-2.0`) while keeping streaming memory bounded, DuckDB workspaces safe across upgrades, and runtime dependencies free of copyleft packages.
 
 ## Playbook 1: Add a New Streaming Parser
 
@@ -65,7 +65,7 @@ class CustomStreamParser(BaseParser):
 ### Rules for DuckDB extensions
 
 1. **Parameterized SQL only:** Never interpolate user/scanner strings into SQL. Use `?` parameter bindings and explicit allowlists for sort/table identifiers. Validate DuckDB `memory_limit`, `threads`, and `temp_directory` strictly (`_resolve_duckdb_pragmas` in `db.py`).
-2. **Idempotent schema migrations:** Whenever adding columns or tables (currently 17 tables including `remediation_handoffs`, `vex_statements`, and `triage_runs`), update both `schema.sql` and `ensure_v21_schema()` (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS` / `CREATE TABLE IF NOT EXISTS`) so existing `.vpp.db` files migrate cleanly on write, while read-only query paths (`_table_exists`, `_table_columns`) keep working on older workspaces without mutating them.
+2. **Idempotent schema migrations:** Whenever adding columns or tables (currently 21 tables including `remediation_handoffs`, `vex_statements`, `triage_runs`, `jira_config`, `owner_routing`, `jira_sync_receipts`, and `gui_decisions`), update both `schema.sql` and `ensure_v21_schema()` (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS` / `CREATE TABLE IF NOT EXISTS`) so existing `.vpp.db` files migrate cleanly on write, while read-only query paths (`_table_exists`, `_table_columns`) keep working on older workspaces without mutating them.
 3. **Deterministic ordering:** Every query driving scores, triage, remediation, diffing, or UI pagination must end with deterministic tie-breakers (`asset_id ASC` / `finding_id ASC`, or `rank ASC` for `remediation_actions`).
 4. **Bulk ingestion & WAL compaction:** Batch writes (`> 100` rows) must stage via `TEMP TABLE` + `conn.appender(...)` inside `BEGIN TRANSACTION` / `COMMIT`, followed by `VppDatabase.checkpoint()` post-commit on writable workspaces.
 5. **Pass DAG isolation:** Declare `name`, semantic `version`, and `requires_passes` on the `Pass` subclass (for example, `RemediationPass` declares `name = "Remediation"`, `version = "1.0"`, `requires_passes = ("Triage@2.0",)`), write outputs to `.vpp.db` tables for the active `run_id`, and return `DerivedPassResult`.

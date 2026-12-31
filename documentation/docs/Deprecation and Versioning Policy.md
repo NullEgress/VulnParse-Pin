@@ -6,10 +6,10 @@ This policy defines how VulnParse-Pin (`vpp`) introduces, warns on, deprecates, 
 
 Applies to:
 
-1. CLI subcommands (16 total in `v2.2.1`), flags, and exit code semantics
+1. CLI subcommands (17 total in `v2.3.0`), flags, and exit code semantics
 2. Parser selection behavior and parser lifecycle states (`PARSER_SPECS`)
 3. Pass output contracts under `derived` (`ACI@2.0`, `ACI@3.0`, `Scoring@3.0`, `Triage@2.0`, `Remediation@1.0`, `TopN@2.0`, `Summary@2.0`), `RemediationHandoff@1.0`, `TriagePlaybook@1.0`, `TriagePlan@1.0`, `TriageEvidenceManifest@1.0`, and `MLPolicyV2` governance
-4. DuckDB workspace schema (`.vpp.db`, 17 tables in `v2.2.1`), JSON/CSV/Dossier/Roadmap/Remediation/Simulator/Handoff/Triage artifacts, and `RunManifest` v2 contracts
+4. DuckDB workspace schema (`.vpp.db`, 21 tables in `v2.3.0`), JSON/CSV/Dossier/Roadmap/Remediation/Simulator/Handoff/Triage/`audit-packet` artifacts (12 export formats), and `RunManifest` v2 contracts
 5. Runtime security and filesystem defaults (`PermFileHandler`, GitOps `assets.d/` & `decisions.d/` overlays, VEX `VEX_CONFLICT_OVERRIDE` governance, cache/model integrity, HTTP loopback & `--allow-write`/`--mcp-scopes` controls, CSV sanitization)
 
 ## Versioning & Licensing Model
@@ -46,7 +46,7 @@ Deprecated compatibility paths must:
 2. State the exact replacement command, flag, or schema version.
 3. Surface at normal operator log levels (or `stderr` for CLI compatibility shims).
 
-## Current Lifecycle Matrix (`v2.2.1`)
+## Current Lifecycle Matrix (`v2.3.0`)
 
 ### Parser Lifecycle (`PARSER_SPECS`)
 
@@ -64,22 +64,22 @@ Deprecated compatibility paths must:
 | `openvas-json` | `.json` | `experimental` / `deprecated` | Retained across `v2.x`; earliest removal target `v3.0.0` |
 | `nessus-json` | `.json`, `.nessus` | `experimental` / `deprecated` | Retained across `v2.x`; earliest removal target `v3.0.0` |
 
-### Legacy CLI Compatibility Shim (`v2.2.1`)
+### Legacy CLI Compatibility Shim (`v2.3.0`)
 
-In `v2.2.1`, top-level legacy v1 invocations continue to be rewritten by `_preprocess_legacy_argv()` with a one-line `[DEPRECATED]` notice on `stderr`:
+In `v2.3.0`, top-level legacy v1 invocations continue to be rewritten by `_preprocess_legacy_argv()` with a one-line `[DEPRECATED]` notice on `stderr`:
 
 - `vpp -f <file>` / `vpp --file <file>` → `vpp scan ...`
 - `vpp --demo` → `vpp demo --no-ui ...` (legacy OpenVAS + Nmap demo compatibility mode)
 - `vpp --verify-runmanifest <path>` → `vpp verify <path>`
 - `vpp --debug-path-policy` → `vpp scan --debug-path-policy`
 
-**Deprecation window**: These top-level legacy shims remain retained in `v2.2.x` and will not be removed earlier than `v3.0.0` unless otherwise announced in `CHANGELOG.md`. Note that `--file` / `-f` and `--nmap-ctx` also remain accepted inside `vpp scan` as compatibility aliases.
+**Deprecation window**: These top-level legacy shims remain retained in `v2.3.x` and will not be removed earlier than `v3.0.0` unless otherwise announced in `CHANGELOG.md`. Note that `--file` / `-f` and `--nmap-ctx` also remain accepted inside `vpp scan` as compatibility aliases.
 
-### v2.1.0 & v2.2.0 CLI, Pass & Policy Guarantees
+### v2.1.0 – v2.3.0 CLI, Pass & Policy Guarantees
 
-- **Subcommand surface (`vpp gui`, `vpp ml`, `vpp mcp`, `vpp assets`, `vpp simulate`, `vpp triage`):** All subcommands introduced in `v2.1.0` and `v2.2.0` follow `v2.x` minor-release stability guarantees. `vpp gui` and `vpp mcp` remain strictly read-only by default (write operations require explicit `--allow-write`), `vpp mcp` supports granular least-privilege `--mcp-scopes` (`read,export,handoff,defer,scan,triage`) across its **13 MCP tools** (`8` read-only + `5` write-gated), and non-loopback HTTP binds fail closed unless `--auth-token-env` (plus `--allowed-host` for wildcard binds) is configured.
-- **`Remediation@1.0` & `RemediationHandoff@1.0`:** Minimum-patch-set clustering, read-only simulation, and cryptographically sealed handoff contracts (`src/vulnparse_pin/core/schemas/remediation_handoff.schema.json`, `vpp export --format handoff-json|agent-pr-bundle`, `vpp_create_handoff`, and `vpp diff --verify-handoff`) persist additive `remediation_actions`, `remediation_action_findings`, and `remediation_handoffs` tables while preserving backward compatibility on older `v2.0.x`/`v2.1.x` `.vpp.db` workspaces.
-- **17-Table DuckDB Schema, VEX, GitOps Overlays & BOD 26-04 Forensic Triage (`v2.2.0`):** `ensure_v21_schema()` expands `.vpp.db` idempotently to **17 tables** (adding `remediation_handoffs`, `vex_statements`, and `triage_runs`, plus additive VEX/VulnCheck/EUVD columns). OpenVEX v0.2.0 and CycloneDX 1.5/1.6 VEX ingestion (`--vex`) enforces `VEX_CONFLICT_OVERRIDE` against CISA KEV, `BOD 26-04` `P1`, and exploit evidence, `vpp triage {plan,pack,verify}` ships `7` `TriagePlaybook@1.0` playbooks and `TriageEvidenceManifest@1.0` verification, `Triage@2.0` gates 3-day BOD 26-04 waivers on DB-backed `CLEAN_NO_IOC_DETECTED` `triage_runs` records, and `assets.d/` / `decisions.d/` overlay directories remain opt-in drop-in alternatives to single `assets.yaml`/`decisions.yaml` files.
+- **Subcommand surface (`vpp gui`, `vpp ml`, `vpp mcp`, `vpp assets`, `vpp simulate`, `vpp triage`, `vpp init`, `vpp config`, `vpp jira`):** All subcommands introduced in `v2.1.0` through `v2.3.0` follow `v2.x` minor-release stability guarantees. `vpp gui` and `vpp mcp` remain strictly read-only by default (write operations require explicit `--allow-write`), `vpp mcp` supports granular least-privilege `--mcp-scopes` (`read,export,handoff,defer,scan,triage`) across its **13 MCP tools** (`8` read-only + `5` write-gated), and non-loopback HTTP binds fail closed unless `--auth-token-env` (plus `--allowed-host` for wildcard binds) is configured.
+- **`Remediation@1.0`, `RemediationHandoff@1.0` & Stateless Jira Handoff (`vpp jira`):** Minimum-patch-set clustering, read-only simulation, and cryptographically sealed handoff contracts (`src/vulnparse_pin/core/schemas/remediation_handoff.schema.json`, `vpp export --format handoff-json|agent-pr-bundle`, `vpp_create_handoff`, and `vpp diff --verify-handoff`) persist additive `remediation_actions`, `remediation_action_findings`, and `remediation_handoffs` tables while preserving backward compatibility on older `v2.0.x`/`v2.1.x` `.vpp.db` workspaces. `vpp jira {init,owners,push}` never persists API tokens in `.vpp.db`, `vpp.toml`, or receipts (runtime `vulnparse-pin[jira]` OS keyring or `JIRA_API_TOKEN` only).
+- **21-Table DuckDB Schema, VEX, GitOps Overlays, BOD 26-04 Forensic Triage & `audit-packet` (`v2.2.0` – `v2.3.0`):** `ensure_v21_schema()` expands `.vpp.db` idempotently from `14 -> 17 -> 21` tables (`remediation_handoffs`, `vex_statements`, `triage_runs` in `v2.2.0`; `jira_config`, `owner_routing`, `jira_sync_receipts`, `gui_decisions` in `v2.3.0`, plus additive VEX/VulnCheck/EUVD columns). OpenVEX v0.2.0 and CycloneDX 1.5/1.6 VEX ingestion (`--vex`) enforces `VEX_CONFLICT_OVERRIDE` against CISA KEV, `BOD 26-04` `P1`, and exploit evidence, `vpp triage {plan,pack,verify}` ships `7` `TriagePlaybook@1.0` playbooks and `TriageEvidenceManifest@1.0` verification, `Triage@2.0` gates 3-day BOD 26-04 waivers on DB-backed `CLEAN_NO_IOC_DETECTED` `triage_runs` records, `vpp export --format audit-packet` adds the 12th export format (zero-script offline HTML5 packet), and `assets.d/` / `decisions.d/` overlay directories remain opt-in drop-in alternatives to single `assets.yaml`/`decisions.yaml` files.
 - **`ACI@3.0` & `MLPolicyV2`:** `ml.mode` defaults to `shadow` so `Scoring@3.0` numerical scores remain identical to `v2.0.x` unless `active` is explicitly enabled. Signed ML model digests (`ml_governance`) are additive in `RunManifest` v2.
 
 ### Legacy Configs & Pass Contracts

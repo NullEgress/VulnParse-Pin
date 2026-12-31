@@ -67,12 +67,12 @@ gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 
 # 2. (Optional, where GitHub CLI is available) Verify SLSA build provenance
-gh attestation verify vulnparse-pin_2.2.1-1_amd64.deb --repo NullEgress/VulnParse-Pin
+gh attestation verify vulnparse-pin_2.3.0-1_amd64.deb --repo NullEgress/VulnParse-Pin
 
 # 3. Install offline with zero system Python or internet access required
-sudo dpkg -i vulnparse-pin_2.2.1-1_amd64.deb
+sudo dpkg -i vulnparse-pin_2.3.0-1_amd64.deb
 # Or on RHEL / Rocky / Alma / Fedora:
-sudo rpm -Uvh vulnparse-pin-2.2.1-1.x86_64.rpm
+sudo rpm -Uvh vulnparse-pin-2.3.0-1.x86_64.rpm
 ```
 
 ## Python Installation (`pipx` / `uv` / `pip`)
@@ -159,6 +159,7 @@ Using [`pipx`](https://pipx.pypa.io/) or [`uv`](https://docs.astral.sh/uv/) inst
 | `[ml]` | `onnxruntime>=1.20.0` (MIT) | Optional ONNX Runtime acceleration (`provider: onnx`) |
 | `[ml-train]` | `scikit-learn>=1.5.0` (BSD-3-Clause) | Optional scikit-learn ML training helpers alongside pure-Python trainer |
 | `[sbom]` | `cyclonedx-bom>=7.3.0` | CycloneDX SBOM generation |
+| `[jira]` | `keyring>=25.0.0` (MIT) | Optional OS Keychain / Secret Service storage for Jira API tokens (`vpp jira` and `vpp gui` Send to Jira); runtime fallback is `JIRA_API_TOKEN` with zero new core dependencies |
 
 ## Verify Installation
 
@@ -207,6 +208,8 @@ VulnParse-Pin supports the following environment variables across runtime storag
 | `VP_MODEL_HMAC_KEY` | Optional HMAC-SHA256 signing/verification secret for custom or enclave ML `.sig.json` model sidecars | Unset (falls back to SHA-256 verification on `.sig.json`); set to enforce HMAC authentication on model artifacts |
 | `VPP_DUCKDB_MEMORY_LIMIT` | Optional DuckDB memory cap applied when opening `.vpp.db` workspaces (for example `512MB`, `4GiB`, `12GB`) | Unset (uses DuckDB's default memory limit; validated against positive size units) |
 | `VPP_DUCKDB_THREADS` | Optional DuckDB worker thread limit (`1..256`) applied when opening `.vpp.db` workspaces | Unset (uses DuckDB's default CPU thread count) |
+| `JIRA_API_TOKEN` | Runtime Jira API token for REST API v3 Basic Auth when `--auth-mode env` is used or when the optional `[jira]` keyring extra/backend is unavailable (`vpp jira`, `vpp gui`) | Unset; never persisted to `.vpp.db`, `vpp.toml`, or sync receipts |
+| `VPP_JIRA_CA_BUNDLE` | Path to a custom PEM CA certificate bundle for TLS verification against enterprise or private Jira Data Center HTTPS endpoints | Unset (uses default system/requests CA bundle; path validated fail-closed) |
 
 > [!NOTE]
 > If you enable `VP_SQLITE_HMAC_KEY` or `VP_FEED_CACHE_HMAC_KEY` on a workspace that previously generated unsigned SHA-256 caches, refresh or re-sync your local caches with `vpp intel sync --refresh` (or `--allow-regen` for local sidecar regeneration) so `vpp intel status` validates cleanly under the HMAC key.

@@ -267,6 +267,26 @@ FORBIDDEN_PRIVILEGED_KEYS: FrozenSet[str] = frozenset(
         "disable_xxe",
         "allow_dtd",
         "allow_entities",
+        "jira_url",
+        "jira_base_url",
+        "jira_endpoint",
+        "jira_email",
+        "jira_email_env",
+        "jira_token",
+        "jira_token_env",
+        "jira_api_token",
+        "jira_api_token_env",
+        "jira_pat",
+        "jira_pat_env",
+        "jira_password",
+        "jira_secret",
+        "jira_auth_mode",
+        "jira_allow_private",
+        "allow_private_jira",
+        "jira_max_create",
+        "jira_ca_bundle",
+        "webhook_allow_private",
+        "allow_private",
     }
 )
 
@@ -283,6 +303,7 @@ ALLOWED_EXPORT_FORMATS: FrozenSet[str] = frozenset(
         "simulator-html",
         "handoff-json",
         "agent-pr-bundle",
+        "audit-packet",
         "csv",
         "json",
     }
@@ -395,7 +416,12 @@ def _scan_forbidden_keys_recursive(
         key_str = str(raw_key)
         dotted = f"{prefix}.{key_str}" if prefix else key_str
         norm = _normalize_key_for_forbidden_check(key_str)
-        if norm in FORBIDDEN_PRIVILEGED_KEYS:
+        if (
+            norm in FORBIDDEN_PRIVILEGED_KEYS
+            or norm == "jira"
+            or norm.startswith("jira_")
+            or norm.startswith("allow_private")
+        ):
             raise WorkspaceConfigError(diag_workspace_config_privileged_key(dotted, config_display))
         if isinstance(val, (Mapping, list, tuple)):
             _scan_forbidden_value_recursive(

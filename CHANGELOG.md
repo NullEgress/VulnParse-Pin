@@ -10,13 +10,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Upgrade Notes
 
 - **Clean License Cut at `v2.0.0`**: Releases `v1.0.0–v1.2.2` remain licensed under `AGPL-3.0-or-later`. Starting with `v2.0.0`, VulnParse-Pin is licensed under `Apache-2.0` with zero copyleft Python runtime dependencies.
-- **Subcommand CLI**: 16 shipped subcommands grouped into 3 tiers (`Core Daily Workflow`: `demo`, `init`, `scan`, `gui`, `diff`, `export`; `Triage & Governance`: `defer`, `simulate`, `assets`, `triage`, `verify`, `config`; `Automation & Advanced`: `ui`, `mcp`, `intel`, `ml`) with a transparent compatibility shim for legacy flags (`-f`/`--file`, `--demo`, `--verify-runmanifest`).
+- **Subcommand CLI**: 17 shipped subcommands grouped into 3 tiers (`Core Daily Workflow`: `demo`, `init`, `scan`, `gui`, `diff`, `export`; `Triage & Governance`: `defer`, `simulate`, `assets`, `triage`, `jira`, `verify`, `config`; `Automation & Advanced`: `ui`, `mcp`, `intel`, `ml`) with a transparent compatibility shim for legacy flags (`-f`/`--file`, `--demo`, `--verify-runmanifest`).
 - **Offline `vpp demo`**: `vpp demo` runs 100% offline in under 2 seconds using a compact bundled multi-scanner demo pack and miniature intelligence snapshot, emitting Decision Defense Dossiers, Executive Roadmaps, `remediation_simulator.html`, and `RunManifest` v2 (`vpp demo` opens `vpp ui`; `vpp demo --gui` launches the zero-dependency browser workbench).
-- **Persistent DuckDB Workspace**: Runs persist into a 17-table `.vpp.db` workspace (`0o600` POSIX permissions) enabling scan-over-scan `vpp diff`, Decision Defense Dossiers, counterfactual patch simulation (`vpp simulate`), BOD 26-04 forensic triage tracking (`triage_runs`), zero-dependency browser GUI (`vpp gui`), and optional Textual TUI (`pip install "vulnparse-pin[ui]"`).
+- **Persistent DuckDB Workspace**: Runs persist into a 21-table `.vpp.db` workspace (`0o600` POSIX permissions; additive upgrade from 17/20 tables adding `gui_decisions` and Jira handoff tables) enabling scan-over-scan `vpp diff`, Decision Defense Dossiers, counterfactual patch simulation (`vpp simulate`), BOD 26-04 forensic triage tracking (`triage_runs`), stateless Jira handoff state (`jira_config`, `owner_routing`, `jira_sync_receipts`), workspace-scoped GUI workflow decisions (`gui_decisions`), zero-dependency browser GUI (`vpp gui`), and optional Textual TUI (`pip install "vulnparse-pin[ui]"`).
 - **Native Distro Packages & Homebrew (`[ui]` Bundled)**: Universal `.deb` (`amd64`, `arm64`) and `.rpm` (`x86_64`, `aarch64`) packages from `https://pkg.vulnparse-pin.com` and Homebrew bottles (`brew install qt-ashley/tap-vpp/vulnparse-pin` via `QT-Ashley/homebrew-tap-vpp`) bundle `[ui]` (`textual`), `vpp.1`/`vulnparse-pin.1` man pages, and `bash`/`zsh`/`fish` completions out of the box. Linux `.deb`/`.rpm` packages also embed relocatable CPython `3.12.16` under `/opt/vulnparse-pin`, requiring zero system Python setup.
 - **Config & Scoring `v2`**: Packaged configs advance to `version: v2` (`config.yaml`, `scoring.json`), adding monotonic EPSS v5 piecewise breakpoints, `NVD > CNA > GHSA > OSV > Scanner-Supplied > Missing` CVSS provenance, Signal Reliability weights, and `--profile bod-26-04` SSVC triage. Legacy `v1` config files continue loading with structured migration warnings.
 
 ## [Unreleased]
+
+## [2.3.0-rc1] - 2026-12-30 Zero-Friction Stateless Jira Handoff, Six GUI Workflow Overlays & Auditor/Executive Packet
+
+### Added
+
+- **Zero-Friction Stateless Jira Handoff (`vpp jira`, `vpp gui`)**:
+  - Added the `vpp jira` CLI subcommand (`init`, `owners {import,export}`, `push`), bringing the CLI to `17` subcommands grouped in 3 tiers (`jira` under **Triage & Governance**), with a 3-phase lock-free Jira REST API v3 sync engine (`CREATE`/`UPDATE`/`REOPEN`/`CLOSE`/`NOOP`), `vpp-managed` + `vpp-id:<12-hex>` labels, `vpp.handoff` entity properties with `payload_hash` drift detection, `max_create` circuit breaker (default `25`, range `1..500`), `0o600` SHA-256 sync receipts (`--receipt-out`), and hash-chained `JIRA_HANDOFF_SYNCED` ledger events.
+  - Added the **Send to Jira** modal, patch-group ticket status badges, `/assets/vpp-jira.js`, and `/api/jira/*` routes (`GET /api/jira/status` with a 5-minute metadata cache, plus `POST /api/jira/config`, `/api/jira/owners/import`, `/api/jira/preview`, and `/api/jira/push`) to `vpp gui`, along with `--offline`/`--no-offline` and `--allow-private-jira` flags on `vpp gui` and `vpp jira init|push`.
+  - Added 4-tier owner routing (`gui_memory` > `assets_d` > `owners_csv` > `default_project` source tie-breaking after match specificity: exact `host`/`repo` `300` > glob `250` > `cidr`/`tag` `200` > `wildcard` `100`), multi-project patch-group splitting, and `owners.csv` import/export (formula-injection sanitized CSV and `assets.d/` YAML).
+  - Added closed-loop auto-close gating on `vpp jira push --verify-diff`: refuses automatic closure when touched assets are missing (`UNVERIFIED_ASSET_MISSING`), new high-risk regressions exist, or BOD 26-04 3-day forensic triage lacks `CLEAN_NO_IOC_DETECTED` attestation.
+  - Added DuckDB tables `jira_config`, `owner_routing`, and `jira_sync_receipts` (`21` tables total in `schema.sql` together with `gui_decisions` below), never storing Jira API tokens in `.vpp.db`, `vpp.toml`, or receipts.
+  - Added optional `[jira]` dependency extra (`keyring>=25.0.0`, MIT) with zero new core runtime dependencies, plus runtime `JIRA_API_TOKEN` and `VPP_JIRA_CA_BUNDLE` environment variable support.
+  - Added actionable `VPP_JIRA_*` fail-closed diagnostics (`VPP_JIRA_OFFLINE_BLOCKED`, `VPP_JIRA_SSRF_BLOCKED`, `VPP_JIRA_AUTH_MISSING`, `VPP_JIRA_CIRCUIT_BREAKER`, `VPP_JIRA_NOT_CONFIGURED`) and non-TTY `VPP_NON_TTY_INTERACTIVE_BLOCKED` gates for `vpp jira init` and `vpp jira push`.
+- **Six `vpp gui` Workflow Overlays & Auditor/Executive Packet (`audit-packet`, 21-Table `.vpp.db`)**:
+  - Added `/assets/vpp-workflows.js` bringing 6 zero-CDN overlays to `vpp gui`: **(1) Dismiss / Snooze Drawer** (`vex_dismiss` OpenVEX `not_affected` and `1..365`-day `snooze` persisted in `gui_decisions` with 1-click read-only export to GitOps `decisions.d/` YAML or OpenVEX v0.2.0 JSON), **(2) Drag-and-Drop "Drop & Diff"** offline scan upload with automatic baseline diff summary, **(3) Sticky Sprint Budget Simulator Bar** (live selected-patch KPIs and **Send Selected Sprint to Jira**), **(4) Unassigned Assets Pill & Bulk-Assign Modal** (subnet/prefix/direct grouping into `gui_memory` routing rules), **(5) Zombie-Ticket Reconciliation Banner** (60s-cached check + 1-click reopen with scan evidence), and **(6) Auditor & Exec Packet** HTML download.
+  - Added additive DuckDB table `gui_decisions` (`21` tables total in `schema.sql`), auto-merged with `decisions.d/` and `--vex` across `TriagePass`, `DiffEngine`, and Drop & Diff, recording hash-chained `GUI_DECISION_RECORDED` ledger events on writes.
+  - Added `vpp export --format audit-packet` (`default_export_format = "audit-packet"` in `vpp.toml`), expanding CLI export formats from `11` to `12` and emitting a standalone print-ready offline HTML5 packet (`audit_packet_<run_id>.html`, also supported with `-o -` stdout and read-only in `vpp gui`).
+  - Added `/api/workflows/{dismiss,decisions/export,drop-ingest,unassigned-assets,bulk-assign-owners}` and `/api/jira/{zombies,reopen}` (`POST /api/jira/reopen` runs a strictly `REOPEN`-only sync plan with zero creates/updates/closes).
+
+### Security & Hardening
+
+- **Unified DNS-Pinned HTTPS Egress (`http_egress.py`)**: Centralized fail-closed SSRF egress validation, DNS-pinned sockets, redirect blocking, bounded response reads, custom CA bundle validation (`VPP_JIRA_CA_BUNDLE`), and strict RFC 1918 / IPv6 ULA gating (`--allow-private-jira` only; loopback, link-local/cloud IMDS, and non-HTTPS URLs remain unconditionally blocked).
+- **`vpp.toml` Jira & Private-Egress Privilege Blocks**: Recursively rejected `jira`, `jira_*`, and `allow_private*` keys anywhere in `vpp.toml` with `VPP_CONFIG_PRIVILEGED_KEY` so workspace configs cannot configure Jira endpoints, credentials, or private-IP egress relaxations.
+- **Bounded Streaming Drop & Diff Ingestion (`gui_drop_ingest.py`)**: Enforced `50 MiB`/file, `100 MiB` total payload, `256 KiB` multipart framing overhead, max `10` scan files (`16` metadata parts), `6` allowed extensions (`.csv`, `.json`, `.jsonl`, `.nessus`, `.sarif`, `.xml`), a `60s` Slowloris upload deadline, `Connection: close` on early/rejected uploads, and strictly offline local-cache ingestion with zero outbound egress.
+- **Sensitive GET CSRF/`Sec-Fetch-Site` Protection**: Enforced `Sec-Fetch-Site` and `X-VPP-CSRF` validation on `/api/jira/zombies`, `/api/workflows/decisions/export`, and `/api/workflows/unassigned-assets`, plus `X-VPP-CSRF` on `GET /api/jira/status?refresh=1`.
+- **Zero-Script `audit-packet` CSP & Canonical VEX Conflict Parity**: Embedded `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'">` (zero scripts, zero external URLs, 100% HTML-escaped) in `audit_packet.py`, and delegated `gui_decisions` VEX merging directly to canonical `load_vex_registry_from_db()` to preserve `VEX_CONFLICT_OVERRIDE` fail-closed parity.
 
 ## [2.2.1] - 2026-12-26 Day-2 Ergonomics, Workspace Config (`vpp.toml`), Guided Write Flows, Actionable Diagnostics & NullEgress Org Parity
 
@@ -748,7 +774,8 @@ Incident Response, forensics, and compliance teams can now rely on the RunManife
 - Fixed downstream scoring/reporting usage of asset identity to avoid relying on finding-level IDs.
 - Resolved various unused import and unused variable issues in parser modules.
 
-[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.3.0-rc1...HEAD
+[2.3.0-rc1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.1...v2.3.0-rc1
 [2.2.1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.2...v2.2.0
 [2.1.2]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.1...v2.1.2

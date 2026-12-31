@@ -378,12 +378,17 @@ def test_tab8_workbench_html_js_budget_and_security_gates() -> None:
         def __init__(self) -> None:
             super().__init__(convert_charrefs=False)
             self._in_script = False
+            self._current_src: Optional[str] = None
             self._buf: list[str] = []
             self.scripts: list[str] = []
+            self.external_srcs: list[str] = []
+            self.external_bodies: list[str] = []
 
         def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
             if tag.lower() == "script":
+                attr_map = {k.lower(): (v or "") for k, v in attrs}
                 self._in_script = True
+                self._current_src = attr_map.get("src") or None
                 self._buf = []
 
         def handle_data(self, data: str) -> None:
@@ -392,14 +397,22 @@ def test_tab8_workbench_html_js_budget_and_security_gates() -> None:
 
         def handle_endtag(self, tag: str) -> None:
             if tag.lower() == "script" and self._in_script:
-                self.scripts.append("".join(self._buf))
+                body = "".join(self._buf)
+                if self._current_src is not None:
+                    self.external_srcs.append(self._current_src)
+                    self.external_bodies.append(body)
+                else:
+                    self.scripts.append(body)
                 self._in_script = False
+                self._current_src = None
 
     rendered_loopback = render_workbench_html(mode="loopback", csrf_token="tok", allow_write=True)
     extractor = _ScriptExtractor()
     extractor.feed(rendered_loopback)
     extractor.close()
     assert len(extractor.scripts) == 1
+    assert extractor.external_srcs == ["/assets/vpp-jira.js", "/assets/vpp-workflows.js"]
+    assert extractor.external_bodies == ["", ""]
     node_bin = shutil.which("node")
     if node_bin:
         for js_text in (_WORKBENCH_JS.replace("__VPP_VERSION__", "2.2.0"), extractor.scripts[0]):
@@ -2355,12 +2368,17 @@ def test_tab8_preserves_same_run_state_displays_ioc_rel_path_and_caps_markdown_d
         def __init__(self) -> None:
             super().__init__(convert_charrefs=False)
             self._in_script = False
+            self._current_src: Optional[str] = None
             self._buf: list[str] = []
             self.scripts: list[str] = []
+            self.external_srcs: list[str] = []
+            self.external_bodies: list[str] = []
 
         def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
             if tag.lower() == "script":
+                attr_map = {k.lower(): (v or "") for k, v in attrs}
                 self._in_script = True
+                self._current_src = attr_map.get("src") or None
                 self._buf = []
 
         def handle_data(self, data: str) -> None:
@@ -2369,14 +2387,22 @@ def test_tab8_preserves_same_run_state_displays_ioc_rel_path_and_caps_markdown_d
 
         def handle_endtag(self, tag: str) -> None:
             if tag.lower() == "script" and self._in_script:
-                self.scripts.append("".join(self._buf))
+                body = "".join(self._buf)
+                if self._current_src is not None:
+                    self.external_srcs.append(self._current_src)
+                    self.external_bodies.append(body)
+                else:
+                    self.scripts.append(body)
                 self._in_script = False
+                self._current_src = None
 
     rendered = render_workbench_html(mode="loopback", csrf_token="tok-fpr09", allow_write=True)
     extractor = _ScriptExtractor()
     extractor.feed(rendered)
     extractor.close()
     assert len(extractor.scripts) == 1
+    assert extractor.external_srcs == ["/assets/vpp-jira.js", "/assets/vpp-workflows.js"]
+    assert extractor.external_bodies == ["", ""]
     script_src = extractor.scripts[0]
 
     # Static structure checks (even if Node were unavailable)

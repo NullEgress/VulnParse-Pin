@@ -1,8 +1,8 @@
 # Pipeline System
 
-VulnParse-Pin **v2.2.1** executes a streaming-to-DuckDB pipeline (`run_v2_duckdb_pipeline` in `src/vulnparse_pin/core/passes/__init__.py`) backed by `.vpp.db` persistence (17 tables), run-scoped threat-intel snapshots, native VEX evaluation, DB-backed BOD 26-04 3-day forensic waiver verification, and versioned pass stages.
+VulnParse-Pin **v2.3.0** executes a streaming-to-DuckDB pipeline (`run_v2_duckdb_pipeline` in `src/vulnparse_pin/core/passes/__init__.py`) backed by `.vpp.db` persistence (21 tables; additive migration from 17 tables in `v2.2.1`), run-scoped threat-intel snapshots, native VEX evaluation, DB-backed BOD 26-04 3-day forensic waiver verification, and versioned pass stages.
 
-## v2.2.1 End-to-end flow
+## v2.3.0 End-to-end flow
 
 ```mermaid
 flowchart LR
@@ -53,7 +53,7 @@ sequenceDiagram
     CLI->>Out: Jinja2 Dossier/Roadmap, Remediation/Simulator, CSV, JSON, RunManifest, Webhooks + DB checkpoint
 ```
 
-## Pass contract and canonical v2.2.1 pass order
+## Pass contract and canonical v2.3.0 pass order
 
 Pass abstractions live in `src/vulnparse_pin/core/classes/pass_classes.py`:
 
@@ -89,7 +89,7 @@ For legacy callers using `ScanResult` directly in memory (`src/vulnparse_pin/app
 4. `TopN@1.0` (`TopNPass`)
 5. `Summary@1.0` (`SummaryPass`)
 
-All 16 **v2.2.1** CLI subcommands (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`) operate over `.vpp.db` and `run_v2_duckdb_pipeline()` (plus the `src/vulnparse_pin/triage/` kit/evidence pipeline for `vpp triage` and stdlib `vpp.toml` helpers for `vpp init`/`vpp config`) rather than the legacy in-memory `ScanResult` chain.
+All 17 **v2.3.0** CLI subcommands (`demo`, `init`, `scan`, `gui`, `diff`, `export`, `defer`, `simulate`, `assets`, `triage`, `jira`, `verify`, `config`, `ui`, `mcp`, `intel`, `ml`) operate over `.vpp.db` and `run_v2_duckdb_pipeline()` (plus the `src/vulnparse_pin/triage/` kit/evidence pipeline for `vpp triage` and stdlib `vpp.toml` helpers for `vpp init`/`vpp config`) rather than the legacy in-memory `ScanResult` chain.
 
 ## Data flow guarantees
 

@@ -550,12 +550,13 @@ def test_pillar2_http_hardening_payload_bounds_head_and_503_concurrency(
         t_slow.join(timeout=4.0)
         assert slow_holder and _parse_raw_http_response(slow_holder[0])[1] == 200
 
-        # Semaphore permit recovered cleanly
-        raw_after = _raw_http_exchange(
-            port,
-            f"GET /ok HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode("ascii"),
-        )
-        assert _parse_raw_http_response(raw_after)[1] == 200
+        # Semaphore permit recovered cleanly; rapid sequential requests must never observe spurious 503
+        for _ in range(20):
+            raw_after = _raw_http_exchange(
+                port,
+                f"GET /ok HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode("ascii"),
+            )
+            assert _parse_raw_http_response(raw_after)[1] == 200
     finally:
         release_slow.set()
         srv.shutdown()

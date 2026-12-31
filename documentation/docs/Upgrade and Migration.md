@@ -1,6 +1,47 @@
 # Upgrade and Migration
 
-This guide explains how to upgrade to **v2.2.1** from **`v2.2.0`**, **`v2.1.2`**, **`v2.1.1`**, **`v2.1.0`**, or **`v2.0.x`** (and covers migrating older **`v1.2.x`** or `v1.0.x` setups).
+This guide explains how to upgrade to **v2.3.0** from **`v2.2.1`**, **`v2.2.0`**, **`v2.1.2`**, **`v2.1.1`**, **`v2.1.0`**, or **`v2.0.x`** (and covers migrating older **`v1.2.x`** or `v1.0.x` setups).
+
+---
+
+## Upgrading from v2.2.1 to v2.3.0
+
+`v2.3.0` is an additive, backward-compatible release introducing stateless Jira REST API v3 handoff (`vpp jira`), six browser workflow overlays in `vpp gui`, and the standalone `audit-packet` export format. Existing `.vpp.db` files, `vpp.toml`, and YAML configs continue to work with zero manual migration steps.
+
+1. **Additive, Idempotent DuckDB Migration (`17 -> 21` Tables):** Opening an existing `v2.2.x` `.vpp.db` workspace in writable mode automatically runs `ensure_v21_schema()` (`src/vulnparse_pin/storage/repositories.py`), idempotently creating four tables:
+   - `jira_config` (workspace-scoped, single-row `id = 1`) — non-secret Jira connection and workflow preferences (`base_url`, `user_email`, `auth_mode`, `default_project`, `default_issue_type`, `reopen_status`, `close_status`, `max_create`, `auto_reopen`, `auto_close`; zero API tokens stored)
+   - `owner_routing` (workspace-scoped) — unified owner-routing rules compiling `assets.d/` YAML tags, `owners.csv`, and GUI "Remember Owner" edits
+   - `jira_sync_receipts` (run-scoped) — SHA-256-stamped audit receipts paired with `JIRA_HANDOFF_SYNCED` ledger events
+   - `gui_decisions` (workspace-scoped) — GUI Dismiss (OpenVEX `not_affected`) and Snooze decisions recorded from the browser workbench
+   Read-only commands (including `vpp export --format audit-packet` and read-only `vpp gui`) remain safe against unmigrated 17-table `.vpp.db` files without mutating them.
+2. **Optional `[jira]` Extra (Zero New Mandatory Dependencies):** Install `pip install "vulnparse-pin[jira]"` to add `keyring>=25.0.0` for OS keyring secret storage. Without that extra, run with `--auth-mode env` and `JIRA_API_TOKEN` in your environment.
+3. **New Subcommand, Export Format & Opt-In Flags:** Adds `vpp jira` (`init`, `owners import|export`, `push`), `vpp export --format audit-packet` (also accepted as `default_export_format = "audit-packet"` in `vpp.toml` for a print-ready, script-free offline HTML5 auditor and executive packet), `vpp gui --offline` / `--allow-private-jira`, and `vpp.toml` support for `db`, `assets`, and `offline` on `jira` (plus `offline` on `gui`). Privileged `jira`, `jira_*`, and `allow_private*` keys remain rejected inside `vpp.toml`.
+4. **Six Phase 2 GUI Workflow Overlays (`vpp gui`):**
+   - **Dismiss / Snooze Drawer & Exports:** Record OpenVEX `not_affected` dismissals or time-bounded snoozes (with CISA KEV and BOD 26-04 3-day guardrails intact) and export decisions as GitOps YAML or OpenVEX.
+   - **Drag-and-Drop "Drop & Diff":** Drop scanner files directly into the browser workbench (with `--allow-write`) for size-bounded, offline ingestion using your existing local intel caches and an automatic diff summary against the previous run.
+   - **Sticky Sprint Budget Simulator Bar:** As you select patch groups, updates live counters (`Sprint Patches`, `KEVs Eliminated`, `Findings Collapsed`, `Risk Reduction`) and provides a one-click **Send Selected Sprint to Jira** button.
+   - **Unassigned Assets Triage Pill & Bulk-Assign Modal:** Review hosts missing an owner and assign routing rules in bulk without leaving the browser.
+   - **Zombie-Ticket Reconciliation Banner:** Surface Jira tickets marked Done whose underlying CVEs are still active, and trigger targeted `REOPEN`-only transitions when online with `--allow-write`.
+   - **Auditor & Exec Packet Export:** Download the same self-contained, script-free `audit-packet` HTML5 report directly from `vpp gui`.
+
+```bash
+# PyPI / pipx / uv
+pip install --upgrade vulnparse-pin
+# or: pipx upgrade vulnparse-pin
+
+# Optional: enable OS keyring support for Jira tokens
+pip install "vulnparse-pin[jira]"
+
+# Verify version, configure Jira, and preview sync read-only (zero tickets created)
+vpp --version
+vpp jira init
+vpp jira push --dry-run
+
+# Export a standalone, print-ready offline auditor & executive packet
+vpp export --db .vpp.db --format audit-packet -o audit_packet.html
+```
+
+*(Native Linux users can run `sudo apt-get update && sudo apt-get install --only-upgrade vulnparse-pin` or `sudo dnf upgrade vulnparse-pin`. Container deployments should update image tags to `ghcr.io/nullegress/vulnparse-pin:2.3.0`.)*
 
 ---
 
@@ -137,7 +178,7 @@ vpp demo --no-ui
    - `vpp assets` — Compiles CMDB/cloud/Nmap exports into `assets.yaml`, audits `.vpp.db` coverage drift, or bootstraps Shadow-IT stubs (`compile`, `audit`, `bootstrap`).
    - `vpp simulate` — Runs read-only counterfactual `Remediation@1.0` what-if simulations and exports client-shareable reports.
 2. **Automatic DuckDB Workspace Migration (12 -> 14 Tables):** Opening an existing `v2.0.x` `.vpp.db` workspace in read-write mode automatically runs `ensure_v21_schema()` (`src/vulnparse_pin/storage/repositories.py`). This idempotently adds `remediation_actions` and `remediation_action_findings` (bringing the workspace to **14 tables**), plus the v2.1.0 columns on `enrichment_snapshots` (EPSS velocity and Pre-KEV signals) and `aci_signals` (ML capability predictions and attributions). Read-only inspection commands (`vpp gui`, `vpp simulate`, `vpp mcp` without `--allow-write`) remain compatible with unmigrated `v2.0.x` databases.
-3. **Zero New Mandatory Dependencies:** Core installation size and required packages stay unchanged. `vpp gui` runs directly on the core install with zero external JavaScript/CSS CDNs thanks to PEP 562 lazy loading in `src/vulnparse_pin/ui/__init__.py` (so `vpp ui` still uses `[ui]` only when launched). Optional extras in `pyproject.toml` are `[ui]`, `[mcp]`, `[ml]` (`onnxruntime`), `[ml-train]` (`scikit-learn`), `[sbom]`, and `[dev]`.
+3. **Zero New Mandatory Dependencies:** Core installation size and required packages stay unchanged. `vpp gui` runs directly on the core install with zero external JavaScript/CSS CDNs thanks to PEP 562 lazy loading in `src/vulnparse_pin/ui/__init__.py` (so `vpp ui` still uses `[ui]` only when launched). Optional extras in `pyproject.toml` are `[ui]`, `[mcp]`, `[ml]` (`onnxruntime`), `[ml-train]` (`scikit-learn`), `[sbom]`, and `[dev]` (with `[jira]` / `keyring>=25.0.0` added in `v2.3.0` for Jira handoff).
 4. **Safe-by-Default `ml.mode: shadow`:** `v2.1.0` defaults `ml.mode` to `shadow`. It computes and records explainable `ACI@3.0` capability predictions, Pre-KEV early-warning scores, and feature attributions in DuckDB and `RunManifest` (`ml_governance`) without changing `Scoring@3.0` numerical scores unless you explicitly opt into `ml.mode: active` (or pass `--ml-mode active` on `vpp scan` / `vpp demo`).
 5. **`Remediation@1.0` Minimum Patch Sets & New Exports:** `vpp scan` and `vpp demo` automatically group active findings into ranked remediation actions. `vpp export --format` adds `remediation-json`, `remediation-md`, and `simulator-html`, and `vpp simulate` supports `--output-html`, `--output-md`, and `--output-json`.
 6. **Pre-KEV CI Gate:** `vpp diff` now accepts `--fail-on pre-kev` to fail CI builds (exit code `2`) when newly detected or re-enriched CVEs trigger Pre-KEV breakout warnings.

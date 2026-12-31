@@ -981,6 +981,12 @@ def _resolve_target_decision_state(
             if not _has_valid_db_vex_suppression():
                 effective_status = "open"
                 effective_id = None
+        elif db_stat_low in ("", "active", "open"):
+            # Workspace-scoped GUI VEX dismissals merged into target_vex_registry apply
+            # even when target's persisted triage_decisions row was still 'active' (preserving
+            # VEX_CONFLICT_OVERRIDE inside _has_valid_db_vex_suppression()).
+            if _has_valid_db_vex_suppression():
+                effective_status = "vex_not_affected"
 
     is_valid_suppressed = (not is_explicit_invalidated) and _is_validly_suppressed_status(effective_status)
     return (
@@ -2056,9 +2062,14 @@ class DiffEngine:
         ] = None,
         now_utc: Optional[Union[datetime, date, str]] = None,
     ) -> None:
+        from vulnparse_pin.storage.workflow_repository import load_gui_decisions_as_registry
+
         self.db = db
         self.conn = _get_conn(db)
-        self.decisions_registry = _coerce_decisions_registry(decisions_registry)
+        self.decisions_registry = load_gui_decisions_as_registry(
+            self.conn,
+            _coerce_decisions_registry(decisions_registry),
+        )
         self.now_utc = now_utc
 
     def resolve_run_ids(
@@ -2747,8 +2758,13 @@ class DiffEngine:
             pfh=pfh,
         )
         metadata_delta = compare_run_metadata(self.conn, resolved_base, resolved_target)
+        from vulnparse_pin.storage.workflow_repository import (
+            build_merged_vex_registry_with_gui,
+            load_gui_decisions_as_registry,
+        )
+
         registry = (
-            _coerce_decisions_registry(decisions_registry)
+            load_gui_decisions_as_registry(self.conn, _coerce_decisions_registry(decisions_registry))
             if decisions_registry is not None
             else self.decisions_registry
         )
@@ -2759,7 +2775,11 @@ class DiffEngine:
             else datetime.now(timezone.utc)
         )
 
-        target_vex_registry = load_vex_registry_from_db(self.conn, resolved_target)
+        target_vex_registry = build_merged_vex_registry_with_gui(
+            self.conn,
+            resolved_target,
+            load_vex_registry_from_db(self.conn, resolved_target),
+        )
         (
             target_aliases_by_asset,
             target_sigs_by_finding,

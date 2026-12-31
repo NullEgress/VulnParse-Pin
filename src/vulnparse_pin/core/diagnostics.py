@@ -424,9 +424,96 @@ def diag_non_tty_interactive_blocked(
     )
 
 
+def diag_jira_offline_blocked(action: str = "Jira sync") -> VppDiagnostic:
+    clean_action = _clean_single(action, max_chars=96) or "Jira sync"
+    return VppDiagnostic(
+        error_code="VPP_JIRA_OFFLINE_BLOCKED",
+        summary=f"Outbound {clean_action} blocked because --offline mode is active.",
+        why_blocked=(
+            "VulnParse-Pin enforces strict zero-egress in --offline mode (from CLI flags or vpp.toml) "
+            "so air-gapped workflows never attempt outbound network calls."
+        ),
+        recovery_cmd="Re-run without --offline (or set offline = false in vpp.toml / pass --no-config) on a networked host.",
+        details={"action": clean_action},
+    )
+
+
+def diag_jira_ssrf_blocked(reason: str, *, allow_private_hint: bool = True) -> VppDiagnostic:
+    clean_reason = _clean_single(reason, max_chars=300) or "Jira base URL rejected by SSRF egress policy."
+    recovery = (
+        "Use a public HTTPS Jira URL (https://<org>.atlassian.net). For on-prem RFC 1918 Jira Data Center "
+        "(10/8, 172.16/12, 192.168/16), explicitly pass --allow-private-jira (loopback and cloud IMDS remain blocked)."
+        if allow_private_hint
+        else "Use a valid HTTPS Jira URL pointing to a public host or an RFC 1918 internal host; loopback, link-local/IMDS, and non-HTTPS URLs are always blocked."
+    )
+    return VppDiagnostic(
+        error_code="VPP_JIRA_SSRF_BLOCKED",
+        summary=clean_reason,
+        why_blocked=(
+            "Outbound Jira requests enforce HTTPS-only, DNS-pinned sockets, redirect blocking, and SSRF protection "
+            "to prevent cloud metadata (169.254.169.254) or credential-leak attacks."
+        ),
+        recovery_cmd=recovery,
+    )
+
+
+def diag_jira_auth_missing(auth_mode: str = "keyring", *, keyring_available: bool = False) -> VppDiagnostic:
+    clean_mode = _clean_single(auth_mode, max_chars=32) or "keyring"
+    if clean_mode == "keyring" and not keyring_available:
+        fix = (
+            "Install optional keyring support (`pip install 'vulnparse-pin[jira]'`) and run `vpp jira init`, "
+            "or set `export JIRA_API_TOKEN=<token>` and use `--auth-mode env`."
+        )
+    else:
+        fix = (
+            "Set `export JIRA_API_TOKEN=<token>` in your environment or re-run `vpp jira init` to store the token "
+            "in your OS keyring."
+        )
+    return VppDiagnostic(
+        error_code="VPP_JIRA_AUTH_MISSING",
+        summary=f"Jira API token not found (configured auth_mode='{clean_mode}').",
+        why_blocked=(
+            "VulnParse-Pin never stores Jira API tokens in DuckDB, vpp.toml, or sync receipts. Tokens must be "
+            "provided via the OS keyring or JIRA_API_TOKEN environment variable at runtime."
+        ),
+        recovery_cmd=fix,
+        details={"auth_mode": clean_mode, "keyring_available": bool(keyring_available)},
+    )
+
+
+def diag_jira_circuit_breaker(planned_creates: int, max_create: int) -> VppDiagnostic:
+    return VppDiagnostic(
+        error_code="VPP_JIRA_CIRCUIT_BREAKER",
+        summary=f"Jira circuit breaker aborted sync: {planned_creates} planned ticket creations exceed limit ({max_create}).",
+        why_blocked=(
+            "VulnParse-Pin aborts before creating any Jira issues when planned creations exceed max_create "
+            "to prevent accidental ticket storms."
+        ),
+        recovery_cmd=(
+            f"Inspect the dry-run plan with `vpp jira push --dry-run`, narrow your handoff scope, "
+            f"or raise the limit explicitly with `vpp jira push --max-create {max(planned_creates, max_create)}`."
+        ),
+        details={"planned_creates": int(planned_creates), "max_create": int(max_create)},
+    )
+
+
+def diag_jira_not_configured() -> VppDiagnostic:
+    return VppDiagnostic(
+        error_code="VPP_JIRA_NOT_CONFIGURED",
+        summary="Jira integration is not configured in this workspace (.vpp.db).",
+        why_blocked="No jira_config row exists in the workspace DuckDB database.",
+        recovery_cmd="Run `vpp jira init` (or open 'Send to Jira' in `vpp gui --allow-write`) to configure Jira.",
+    )
+
+
 __all__ = [
     "VppDiagnostic",
     "diag_bomless_utf16",
+    "diag_jira_auth_missing",
+    "diag_jira_circuit_breaker",
+    "diag_jira_not_configured",
+    "diag_jira_offline_blocked",
+    "diag_jira_ssrf_blocked",
     "diag_non_tty_interactive_blocked",
     "diag_occ_conflict",
     "diag_offline_intel_cache",

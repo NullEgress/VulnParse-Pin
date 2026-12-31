@@ -9,7 +9,7 @@
   </picture>
 </p>
 
-<h1 align="center">VulnParse‑Pin v2.2.1</h1>
+<h1 align="center">VulnParse‑Pin v2.3.0</h1>
 
 <p align="center"><strong>Turn 100,000 noisy Trivy, OpenVAS, Nuclei, and Nessus alerts into a defensible 20-item patch list—offline, in seconds.</strong></p>
 
@@ -22,7 +22,7 @@
 > **Verified Accuracy & Scale:** **46.03% fewer alerts** vs. CVSS >= 7.0 at 80% exploit recall (**39.18% fewer** at 90% recall across 534 unseen 2025–2026 CVEs), **88.70% cross-scanner duplicate collapse** with **100% extraction and 0 false merges**, and **1,000,000 findings processed end-to-end in under 5 minutes** (297.3s ingest & score) within **12.0 GiB peak RAM**. See the [v2.2 Accuracy & Scale Reports](https://github.com/NullEgress/VulnParse-Pin/tree/main/examples/v22-accuracy-and-scale-reports).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/NullEgress/VulnParse-Pin/main/documentation/img/vpp-demo.gif" alt="VulnParse-Pin v2.2.1 offline MCP agent, closed-loop handoff, and browser GUI workbench demo" width="900"><br>
+  <img src="https://raw.githubusercontent.com/NullEgress/VulnParse-Pin/main/documentation/img/vpp-demo.gif" alt="VulnParse-Pin v2.3.0 offline MCP agent, closed-loop handoff, and browser GUI workbench demo" width="900"><br>
   <em>Offline MCP agent, closed-loop handoff, and 8-tab browser workbench demo — <a href="https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/demo/vpp-demo.tape">view VHS recording script</a>.</em>
 </p>
 
@@ -37,7 +37,7 @@ pipx install vulnparse-pin && vpp demo --gui                  # Local browser GU
 pipx install "vulnparse-pin[ui]" && vpp demo                  # Interactive terminal TUI
 # Zero-install Docker (writes vpp_demo_output/dossier.html into current directory)
 docker run --rm --user "$(id -u):$(id -g)" --tmpfs /cache:rw,noexec,nosuid -v "$PWD:/work" \
-  ghcr.io/nullegress/vulnparse-pin:2.2.1 demo --no-ui --output-dir /work/vpp_demo_output
+  ghcr.io/nullegress/vulnparse-pin:2.3.0 demo --no-ui --output-dir /work/vpp_demo_output
 ```
 
 Runs 100% offline against bundled Nessus, Trivy, Nuclei, Semgrep, and Nmap sample scans—no telemetry, account, or outbound network access required.
@@ -65,9 +65,9 @@ Pass `--config <path>` to pick a specific `vpp.toml`, or `--no-config` to bypass
 
 | Interface | Best For | Install Requirement |
 | --- | --- | --- |
-| **`vpp gui`** *(default interactive)* | Day-to-day visual triage, simulations, Shadow IT tagging, and forensic triage in a local browser | Included in core install (zero extra dependencies) |
+| **`vpp gui`** *(default interactive)* | Day-to-day visual triage, simulations, Shadow IT tagging, Jira ticket handoff & zombie-ticket alerts, 6 workflow overlays (dismiss/snooze, Drop & Diff, Sprint Budget bar, bulk owner routing, and Auditor & Exec Packet export), and forensic triage in a local browser | Included in core install (zero extra dependencies) |
 | **`vpp ui`** | Terminal triage over SSH or headless sessions | Optional extra: `vulnparse-pin[ui]` (`textual`, `rich`) |
-| **`vpp` CLI** *(16 subcommands)* | CI/CD gates, scripts, scheduled drift checks, and air-gapped automation | Included in core install |
+| **`vpp` CLI** *(17 subcommands)* | CI/CD gates, scripts, scheduled drift checks, stateless Jira sync, and air-gapped automation | Included in core install |
 | **`vpp mcp`** | Scoped AI coding and IDE agents (read-only by default) | Included in core install (zero external MCP SDK) |
 
 Supports SARIF 2.1.0 (Trivy, Grype, Semgrep, OpenGrep, CodeQL, Snyk, Syft), Nessus, Qualys, OpenVAS, Nuclei, Nmap, and AWS, Google Cloud, and Azure OCSF feeds. See [Usage](https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Usage.md) for the grouped 3-tier `vpp --help` command list and [Configs](https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Configs.md) for `vpp.toml` safety rules.
@@ -80,7 +80,7 @@ Supports SARIF 2.1.0 (Trivy, Grype, Semgrep, OpenGrep, CodeQL, Snyk, Syft), Ness
 | --- | --- | --- |
 | **Solo SysAdmin / Power Users** | Fuse multi-scanner exports on one workstation, generate the shortest patch list, and launch the browser GUI | [Solo SysAdmin Quickstart](https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Quickstart%20-%20Solo%20SysAdmin%20and%20Power%20Users.md) |
 | **MSP / Pentester** | Isolate client workspaces, catch Shadow IT drift, simulate patch plans, and export offline executive roadmaps | [MSP & Pentester Quickstart](https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Quickstart%20-%20MSP%20and%20Pentester.md) |
-| **DevSecOps / CI / SRE** | Gate pull requests with GitOps asset/waiver folders, VEX overrides, verified handoff bundles, and scoped MCP | [DevSecOps, CI & SRE Quickstart](https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Quickstart%20-%20DevSecOps%20CI%20and%20SRE.md) |
+| **DevSecOps / CI / SRE** | Gate pull requests with GitOps asset/waiver folders, VEX overrides, verified handoff bundles, stateless Jira handoff, and scoped MCP | [DevSecOps, CI & SRE Quickstart](https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Quickstart%20-%20DevSecOps%20CI%20and%20SRE.md) |
 | **Federal / FCEB Operators** | Run air-gapped CISA BOD 26-04 triage, collect pre-patch 3-day forensic kits, and seal signed evidence bundles | [FCEB Operators Quickstart](https://github.com/NullEgress/VulnParse-Pin/blob/main/documentation/docs/Quickstart%20-%20FCEB%20Operators.md) |
 
 <details>
@@ -117,6 +117,8 @@ vpp export --run-id main-baseline --format agent-pr-bundle --goal clear-kev --ou
 vpp scan trivy_pr.sarif semgrep_pr.sarif --vex app.openvex.json --run-id pr-head
 vpp diff --base main-baseline --target pr-head \
   --verify-handoff out/handoff/handoff.json --fail-on handoff-unverified --output-pr-comment out/pr_comment.md
+# Optional: stateless Jira REST API v3 sync (set JIRA_API_TOKEN or install vulnparse-pin[jira])
+# vpp jira init && vpp jira owners import owners.csv && vpp jira push --dry-run
 vpp mcp --transport stdio
 ```
 
@@ -144,7 +146,8 @@ vpp verify out/runmanifest.json
 ```bash
 pipx install vulnparse-pin              # Core CLI, browser GUI, and built-in MCP server
 pipx install "vulnparse-pin[ui]"        # Adds the interactive terminal TUI
-python -m venv .venv && source .venv/bin/activate && pip install "vulnparse-pin[ui,mcp,ml]"
+pipx install "vulnparse-pin[jira]"      # Optional OS keyring backend for Jira API tokens (or use JIRA_API_TOKEN)
+python -m venv .venv && source .venv/bin/activate && pip install "vulnparse-pin[ui,mcp,ml,jira]"
 ```
 
 ### Docker / OCI Container (GHCR — Linux amd64 & arm64)
@@ -156,7 +159,7 @@ mkdir -p .vpp-cache
 docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
   --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,noexec,nosuid \
   -v "$PWD:/work" -v "$PWD/.vpp-cache:/cache" \
-  ghcr.io/nullegress/vulnparse-pin:2.2.1 demo --no-ui --output-dir /work/vpp_demo_output
+  ghcr.io/nullegress/vulnparse-pin:2.3.0 demo --no-ui --output-dir /work/vpp_demo_output
 ```
 
 The image defaults to UID/GID 10001; passing `--user "$(id -u):$(id -g)"` avoids Linux bind-mount permission errors. To open the browser workbench from Docker, map `-p 127.0.0.1:8787:8787` and run `gui --db /work/.vpp-demo.db --host 0.0.0.0 --no-open --auth-token-env VPP_GUI_TOKEN --allowed-host localhost` with `-e VPP_GUI_TOKEN=<16+-char-secret>` (required whenever the GUI binds off loopback).
@@ -170,7 +173,7 @@ uvx vulnparse-pin mcp --transport stdio --db .vpp.db   # Run directly with uvx (
 vpp mcp --db .vpp.db --transport stdio                 # Via an installed CLI
 docker run -i --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
   --tmpfs /tmp:rw,noexec,nosuid -v "$PWD:/work" \
-  ghcr.io/nullegress/vulnparse-pin:2.2.1 mcp --transport stdio --db /work/.vpp.db
+  ghcr.io/nullegress/vulnparse-pin:2.3.0 mcp --transport stdio --db /work/.vpp.db
 ```
 
 Client manifests and tool documentation: [MCP Plugin Guide](https://github.com/NullEgress/VulnParse-Pin/tree/main/plugins/vpp-mcp) • [Registry Manifest (server.json)](https://github.com/NullEgress/VulnParse-Pin/blob/main/server.json)
@@ -238,8 +241,8 @@ Reports: [v2.2 Validation Reports](https://github.com/NullEgress/VulnParse-Pin/t
 - **Falsifiable Risk Deferrals & GitOps:** Manage asset rules and time-bound risk waivers as reviewable YAML fragments inside assets.d/ and decisions.d/ folders with automatic alerts when assumptions break.
 - **Native VEX Governance:** Apply OpenVEX and CycloneDX statements to suppress non-applicable findings while fail-closed safety overrides ensure active exploitation is never hidden.
 - **Automated CISA BOD 26-04 3-Day Forensic Triage:** Generate pre-patch collection kits across 7 built-in playbooks with read-only PowerShell and POSIX collection scripts, offline IOC checks, and tamper-evident signed evidence bundles.
-- **Closed-Loop Remediation Handoffs & CI Gates:** Export prompt-sanitized pull-request handoff bundles, simulate patch impact offline, verify closure automatically on follow-up scans, and fail CI on new KEVs or stale waivers.
-- **Hardened MCP Server & 8-Tab Browser Workbench:** Triage findings, run what-if simulations, promote Shadow IT hosts, copy GitOps fragments, and inspect forensic kits locally via the built-in browser GUI (`Read-Only Mode` / `Writable Mode (--allow-write)` header, plain-English glossary tooltips, and non-destructive `409 Conflict` reload banner) or least-privilege MCP server.
+- **Closed-Loop Remediation Handoffs & Jira Sync:** Export prompt-sanitized pull-request handoff bundles, sync tickets idempotently to Jira REST API v3 via `vpp jira init|owners|push` or the `vpp gui` **Send to Jira** modal and status badges (optional `vulnparse-pin[jira]` OS keyring extra or `JIRA_API_TOKEN`), simulate patch impact offline, verify closure automatically on follow-up scans, and fail CI on new KEVs or stale waivers.
+- **Hardened MCP Server & 8-Tab Browser Workbench:** Triage findings, run what-if simulations, promote Shadow IT hosts, copy GitOps fragments, and inspect forensic kits locally via the built-in browser GUI (`Read-Only Mode` / `Writable Mode (--allow-write)` header, plain-English glossary tooltips, non-destructive `409 Conflict` reload banner, and 6 workflow overlays: Dismiss/Snooze Drawer with GitOps YAML & OpenVEX JSON export, offline Drag-and-Drop "Drop & Diff", Sticky Sprint Budget Simulator Bar, Unassigned Assets Bulk-Assign Modal, Zombie-Ticket Reconciliation Banner, and Auditor & Exec Packet export via GUI or `vpp export --format audit-packet`) or least-privilege MCP server.
 - **Day-2 Workspace Defaults & Clear Diagnostics:** Save non-privileged project defaults with `vpp init` (`vpp.toml`), inspect precedence via `vpp config show`, defer findings interactively on a TTY with `vpp defer` (printing a reproducible CLI command, while CI exits immediately with code `2`), check feed age and recovery steps via `vpp intel status`, and get exact `VPP_*` fix commands whenever a fail-closed guardrail triggers.
 
 VulnParse-Pin evaluates **network and operational reachability** using open ports, asset exposure rules, and VEX context—not source-code call-graph reachability or kernel runtime tracing.

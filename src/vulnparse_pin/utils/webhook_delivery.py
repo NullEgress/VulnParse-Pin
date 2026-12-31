@@ -7,7 +7,6 @@ from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import hmac
-import ipaddress
 import json
 import math
 import os
@@ -16,12 +15,9 @@ import secrets
 import socket
 import stat
 import threading
-from typing import Any, Dict, Optional
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, Dict, Optional, Sequence, Union
 
 import requests
-from requests.adapters import HTTPAdapter
-import urllib3
 from urllib3.connection import HTTPSConnection
 
 from vulnparse_pin.core.classes.decision_reasons import DecisionReasonCodes
@@ -29,6 +25,22 @@ from vulnparse_pin.core.config_validator import (
     is_disallowed_webhook_ip as _is_disallowed_webhook_ip,
     validate_webhook_https_url,
     validate_webhook_resolved_dns,
+)
+from vulnparse_pin.utils.http_egress import (
+    BLOCKED_EXACT_HOSTS as _BLOCKED_EXACT_HOSTS,
+    BLOCKED_HOST_SUFFIXES as _BLOCKED_HOST_SUFFIXES,
+    DEFAULT_MAX_RESPONSE_BYTES as _MAX_WEBHOOK_RESPONSE_BYTES,
+    EgressPolicyError as _EgressPolicyError,
+    EgressRedirectError as _EgressRedirectError,
+    EgressSizeLimitError as _EgressSizeLimitError,
+    PinnedIPHTTPSAdapter as _BasePinnedIPHTTPSAdapter,
+    assert_no_redirect as _assert_no_redirect,
+    parse_ip_literal as _parse_ip_literal,
+    read_bounded_response_bytes as _read_bounded_response_bytes,
+    redact_url_for_log as _shared_redact_url_for_log,
+    request_pinned_https as _request_pinned_https,
+    resolve_and_validate_egress_ips as _resolve_and_validate_egress_ips,
+    validate_https_egress_url as _validate_https_egress_url,
 )
 from vulnparse_pin.utils.markdown_report import (
     _operational_action_lane_for_finding,
@@ -40,18 +52,6 @@ from vulnparse_pin.utils.runmanifest import _canonical_json
 
 _ORIGINAL_REQUESTS_POST = requests.post
 _ORIGINAL_VALIDATE_WEBHOOK_DNS = validate_webhook_resolved_dns
-_BLOCKED_EXACT_HOSTS = frozenset(
-    {
-        "localhost",
-        "metadata.google.internal",
-        "metadata.goog",
-        "metadata.aws.internal",
-        "instance-data.ec2.internal",
-        "metadata.azure.internal",
-        "metadata.internal",
-    }
-)
-_BLOCKED_HOST_SUFFIXES = (".local", ".localhost")
 
 
 def _allow_private_webhooks() -> bool:
@@ -63,160 +63,85 @@ def _redact_url_for_log(url: str) -> str:
     raw = str(url or "").strip()
     if not raw:
         return ""
-    try:
-        parts = urlsplit(raw)
-    except ValueError:
-        return "<invalid-webhook-url>"
-    if not parts.scheme or not parts.netloc:
-        return "<invalid-webhook-url>"
-    host_port = parts.netloc.rsplit("@", 1)[-1]
-    return urlunsplit((parts.scheme.lower(), host_port, parts.path or "", "", ""))
+    return _shared_redact_url_for_log(raw, invalid_placeholder="<invalid-webhook-url>")
 
 
-def _parse_ip_literal(host: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    bare = host.split("%", 1)[0].strip()
-    if not bare:
-        return None
-    try:
-        return ipaddress.ip_address(bare)
-    except ValueError:
-        try:
-            return ipaddress.IPv4Address(socket.inet_aton(bare))
-        except OSError:
-            return None
+def _validate_webhook_url_strict_canonical(url: str) -> tuple[str, str, int]:
+    raw = str(url or "").strip()
+    validate_webhook_https_url(raw)
+    return _validate_https_egress_url(
+        raw,
+        label="Webhook endpoint",
+        allow_private_rfc1918=False,
+        allow_any_private_legacy=_allow_private_webhooks(),
+    )
 
 
 def _validate_webhook_url_strict(url: str) -> tuple[str, int]:
-    raw = str(url or "").strip()
-    parts = urlsplit(raw)
-    if parts.scheme.lower() != "https":
-        raise ValueError("Webhook endpoint must use https.")
-    if not parts.netloc:
-        raise ValueError("Webhook endpoint must include a host.")
-    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
-        raise ValueError("Webhook endpoint must not embed credentials.")
-    validate_webhook_https_url(raw)
-    host = (parts.hostname or "").strip().rstrip(".").lower()
-    if not host:
-        raise ValueError("Webhook endpoint must include a host.")
-    port = parts.port or 443
-    if not _allow_private_webhooks():
-        if host in _BLOCKED_EXACT_HOSTS or host.endswith(_BLOCKED_HOST_SUFFIXES):
-            raise ValueError(f"Webhook endpoint host '{host}' is a disallowed local/internal hostname.")
-        ip_obj = _parse_ip_literal(host)
-        if ip_obj is not None and _is_disallowed_webhook_ip(ip_obj):
-            raise ValueError(f"Webhook endpoint IP '{ip_obj}' is not a routable public address.")
+    _clean_url, host, port = _validate_webhook_url_strict_canonical(url)
     return host, port
 
 
 def _resolve_and_validate_webhook_ip(host: str, port: int, *, fail_on_dns_error: bool) -> Optional[str]:
-    if _allow_private_webhooks():
-        return None
-    ip_lit = _parse_ip_literal(host)
-    if ip_lit is not None:
-        if _is_disallowed_webhook_ip(ip_lit):
-            raise ValueError(f"Webhook endpoint IP '{ip_lit}' is not a routable public address.")
-        return ip_lit.compressed
-
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
-        if fail_on_dns_error:
-            raise RuntimeError(f"Webhook DNS resolution failed for '{host}': {exc}") from exc
-        return None
-
-    validated_ips: list[str] = []
-    for info in infos:
-        sockaddr = info[4] if len(info) > 4 else None
-        if not sockaddr:
-            continue
-        raw_ip = str(sockaddr[0]).split("%", 1)[0]
-        try:
-            ip_obj = ipaddress.ip_address(raw_ip)
-        except ValueError:
-            continue
-        if _is_disallowed_webhook_ip(ip_obj):
-            raise ValueError(f"Webhook endpoint host '{host}' resolved to non-routable IP '{ip_obj}'.")
-        validated_ips.append(ip_obj.compressed)
-
-    if not validated_ips and fail_on_dns_error:
-        raise RuntimeError(f"Webhook DNS resolution returned no usable addresses for '{host}'.")
-    return validated_ips[0] if validated_ips else None
+    ips = _resolve_and_validate_egress_ips(
+        host,
+        port,
+        label="Webhook endpoint",
+        allow_private_rfc1918=False,
+        allow_any_private_legacy=_allow_private_webhooks(),
+        fail_on_dns_error=fail_on_dns_error,
+    )
+    return ips[0] if ips else None
 
 
-class _PinnedIPHTTPSAdapter(HTTPAdapter):
-    """HTTPS adapter that pins TCP connections to a pre-validated IP and verifies peer IP."""
+class _PinnedIPHTTPSAdapter(_BasePinnedIPHTTPSAdapter):
+    """Compatibility wrapper over canonical ``PinnedIPHTTPSAdapter`` for webhook delivery."""
 
-    def __init__(self, pinned_ip: str, **kwargs: Any) -> None:
-        self._pinned_ip = pinned_ip
-        super().__init__(**kwargs)
-
-    def _pin_pool_connection(self, pool: Any) -> Any:
-        pinned_ip = self._pinned_ip
-
-        class _PinnedHTTPSConnection(HTTPSConnection):
-            def _new_conn(self) -> socket.socket:
-                orig_dns_host = self._dns_host
-                self._dns_host = pinned_ip
-                try:
-                    sock = super()._new_conn()
-                finally:
-                    self._dns_host = orig_dns_host
-                try:
-                    peer = sock.getpeername()
-                    peer_ip_raw = str(peer[0]).split("%", 1)[0] if peer else ""
-                    peer_ip = ipaddress.ip_address(peer_ip_raw)
-                    expected_ip = ipaddress.ip_address(str(pinned_ip).split("%", 1)[0])
-                    if peer_ip != expected_ip or (not _allow_private_webhooks() and _is_disallowed_webhook_ip(peer_ip)):
-                        raise ValueError(
-                            f"Webhook socket connected to unexpected IP '{peer_ip}' (expected '{expected_ip}')."
-                        )
-                except BaseException:
-                    sock.close()
-                    raise
-                return sock
-
-        pool.ConnectionCls = _PinnedHTTPSConnection
-        return pool
-
-    def get_connection(self, url: Any, proxies: Any = None) -> Any:
-        pool = super().get_connection(url, proxies=None)
-        return self._pin_pool_connection(pool)
-
-    def get_connection_with_tls_context(
-        self,
-        request: Any,
-        verify: Any,
-        proxies: Any = None,
-        cert: Any = None,
-    ) -> Any:
-        pool = super().get_connection_with_tls_context(request, verify, proxies=None, cert=cert)
-        return self._pin_pool_connection(pool)
+    def __init__(self, pinned_ip: Union[str, Sequence[str]], **kwargs: Any) -> None:
+        super().__init__(
+            pinned_ip,
+            allow_private_rfc1918=False,
+            allow_any_private_legacy=_allow_private_webhooks(),
+            label="Webhook",
+            **kwargs,
+        )
 
 
 def _post_pinned_https(
     url: str,
     *,
-    pinned_ip: Optional[str],
+    pinned_ip: Optional[Union[str, Sequence[str]]],
     data: bytes,
     headers: dict[str, str],
     timeout: tuple[int, int],
 ) -> requests.Response:
-    if pinned_ip and not _allow_private_webhooks():
-        ip_obj = _parse_ip_literal(pinned_ip)
-        if ip_obj is None or _is_disallowed_webhook_ip(ip_obj):
-            raise ValueError(f"Refusing pinned webhook IP '{pinned_ip}': not a routable public address.")
-    with requests.Session() as session:
-        session.trust_env = False
-        if pinned_ip:
-            session.mount("https://", _PinnedIPHTTPSAdapter(pinned_ip))
-        return session.post(
-            url,
-            data=data,
-            headers=headers,
-            timeout=timeout,
-            allow_redirects=False,
+    response = _request_pinned_https(
+        "POST",
+        url,
+        pinned_ips=pinned_ip,
+        data=data,
+        headers=headers,
+        timeout=(float(timeout[0]), float(timeout[1])),
+        allow_private_rfc1918=False,
+        allow_any_private_legacy=_allow_private_webhooks(),
+        stream=True,
+        label="Webhook",
+    )
+    try:
+        _assert_no_redirect(response, requested_url=url, label="Webhook delivery")
+        body = _read_bounded_response_bytes(
+            response,
+            max_bytes=_MAX_WEBHOOK_RESPONSE_BYTES,
+            label="Webhook response",
         )
+        setattr(response, "_content", body)
+        setattr(response, "_content_consumed", True)
+        return response
+    finally:
+        try:
+            response.close()
+        except Exception:
+            pass
 
 
 def _utc_now_z() -> str:
@@ -873,7 +798,7 @@ def emit_configured_webhooks(
                     evidence={"endpoint": safe_url, "oal_filter": str(getattr(endpoint, "oal_filter", "all") or "all"), "payload_bytes": body_size},
                 )
 
-            host, port = _validate_webhook_url_strict(raw_url)
+            clean_url, host, port = _validate_webhook_url_strict_canonical(raw_url)
             _missing = object()
             raw_max_payload = getattr(endpoint, "max_payload_bytes", _missing)
             if raw_max_payload is _missing:
@@ -939,20 +864,20 @@ def emit_configured_webhooks(
                 try:
                     if validate_webhook_resolved_dns is _ORIGINAL_VALIDATE_WEBHOOK_DNS:
                         resolved_ips = validate_webhook_resolved_dns(
-                            raw_url,
+                            clean_url,
                             fail_on_dns_error=not is_mocked_post,
                         )
-                        pinned_ip = resolved_ips[0] if resolved_ips else None
+                        pinned_ips: Optional[Union[str, Sequence[str]]] = resolved_ips if resolved_ips else None
                     else:
-                        validate_webhook_resolved_dns(raw_url)
-                        pinned_ip = _resolve_and_validate_webhook_ip(
+                        validate_webhook_resolved_dns(clean_url)
+                        pinned_ips = _resolve_and_validate_webhook_ip(
                             host,
                             port,
                             fail_on_dns_error=not is_mocked_post,
                         )
                     if is_mocked_post:
                         response = requests.post(
-                            raw_url,
+                            clean_url,
                             data=body_bytes,
                             headers=headers,
                             timeout=timeout_tuple,
@@ -960,21 +885,24 @@ def emit_configured_webhooks(
                         )
                     else:
                         response = _post_pinned_https(
-                            raw_url,
-                            pinned_ip=pinned_ip,
+                            clean_url,
+                            pinned_ip=pinned_ips,
                             data=body_bytes,
                             headers=headers,
                             timeout=timeout_tuple,
                         )
-                    status_code = int(getattr(response, "status_code", 0) or 0)
-                    if 300 <= status_code < 400:
-                        raise RuntimeError("Webhook delivery encountered an unexpected redirect response.")
-                    resp_url = getattr(response, "url", None)
-                    if isinstance(resp_url, str) and resp_url.strip() != "" and resp_url != raw_url:
-                        raise RuntimeError("Webhook delivery encountered an unexpected redirect target.")
+                    _assert_no_redirect(response, requested_url=clean_url, label="Webhook delivery")
                     response.raise_for_status()
                     last_exc = None
                     break
+                except (
+                    _EgressPolicyError,
+                    _EgressRedirectError,
+                    _EgressSizeLimitError,
+                    requests.exceptions.SSLError,
+                ):
+                    # Never retry SSRF/egress policy, redirect, response-cap, or TLS verification failures
+                    raise
                 except (requests.RequestException, RuntimeError, ValueError, OSError) as exc:
                     last_exc = exc
                     if attempt >= max_retries:
