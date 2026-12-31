@@ -705,6 +705,25 @@ class TestMockJiraServerLiveClient:
             )
         assert "JiraOfflineError" in str(type(exc_info.value))
 
+    def test_mock_jira_tls_verify_x509_strict_and_linear_jql_parser(self):
+        import socket
+        import ssl
+        import time
+        from tests.helpers.mock_jira_server import _extract_jql_projects
+
+        with MockJiraServer() as srv:
+            ctx = ssl.create_default_context(cafile=str(srv.ca_cert_path))
+            ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+            with socket.create_connection(("127.0.0.1", srv.bound_port), timeout=5.0) as raw_sock:
+                with ctx.wrap_socket(raw_sock, server_hostname="jira-mock.lab.vpp") as tls_sock:
+                    assert tls_sock.version() in ("TLSv1.2", "TLSv1.3")
+
+        t0 = time.monotonic()
+        assert _extract_jql_projects("project\tin((" * 5000) is None
+        assert (time.monotonic() - t0) < 0.5
+        assert _extract_jql_projects('labels = "vpp-managed" AND project IN ("SEC", "PAY")') == {"SEC", "PAY"}
+        assert _extract_jql_projects("project in (sec)") == {"SEC"}
+
 
 class TestSymlinkOwnersCsvRejected:
     """Test symlink owners.csv rejected fail-closed."""

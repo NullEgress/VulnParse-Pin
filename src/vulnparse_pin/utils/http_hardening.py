@@ -1970,10 +1970,18 @@ class HardenedLocalHttpServerMixin:
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
+        srv: Any = self
         try:
-            super().process_request_thread(request, client_address)  # type: ignore[misc]
+            srv.finish_request(request, client_address)
+        except Exception:
+            srv.handle_error(request, client_address)
         finally:
-            self._conn_sem.release()
+            try:
+                # Release concurrency permit before shutdown_request sends TCP FIN so
+                # sequential clients reconnecting immediately on EOF cannot observe a spurious 503.
+                self._conn_sem.release()
+            finally:
+                srv.shutdown_request(request)
 
 
 class BoundedThreadingHTTPServer(HardenedLocalHttpServerMixin, ThreadingHTTPServer):

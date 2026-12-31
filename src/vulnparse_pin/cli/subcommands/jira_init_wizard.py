@@ -165,10 +165,10 @@ def collect_and_verify_jira_init(
             eff_auth_mode = "env"
             note = (
                 "OS keyring backend unavailable (install optional extra `pip install 'vulnparse-pin[jira]'`). "
-                f"Configured auth_mode='env'; export {JIRA_API_TOKEN_ENV} at runtime."
+                "Configured auth_mode='env'; export JIRA_API_TOKEN at runtime."
             )
     else:
-        note = f"Using runtime environment variable {JIRA_API_TOKEN_ENV} (never persisted to DuckDB)."
+        note = "Using runtime environment variable JIRA_API_TOKEN (never persisted to DuckDB)."
 
     db_kwargs: Dict[str, Any] = {
         "base_url": norm_url,

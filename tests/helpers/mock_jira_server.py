@@ -35,13 +35,32 @@ def generate_ephemeral_tls_bundle(
     srv_key = out_dir / "server.key"
     srv_csr = out_dir / "server.csr"
     srv_crt = out_dir / "server.crt"
+    ca_cfg = out_dir / "ca.cnf"
     ext_cfg = out_dir / "ext.cnf"
+
+    ca_cfg.write_text(
+        "[req]\n"
+        "distinguished_name=dn\n"
+        "x509_extensions=v3_ca\n"
+        "prompt=no\n"
+        "\n"
+        "[dn]\n"
+        "CN=VPP-Lab-Ephemeral-CA\n"
+        "\n"
+        "[v3_ca]\n"
+        "basicConstraints=critical,CA:TRUE\n"
+        "keyUsage=critical,keyCertSign,cRLSign\n"
+        "subjectKeyIdentifier=hash\n",
+        encoding="utf-8",
+    )
 
     san_entries = [f"DNS:{d}" for d in san_dns] + [f"IP:{ip}" for ip in san_ips]
     ext_cfg.write_text(
-        "basicConstraints=CA:FALSE\n"
-        "keyUsage=digitalSignature,keyEncipherment\n"
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
         "extendedKeyUsage=serverAuth\n"
+        "subjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid,issuer\n"
         f"subjectAltName={','.join(san_entries)}\n",
         encoding="utf-8",
     )
@@ -50,7 +69,7 @@ def generate_ephemeral_tls_bundle(
         [
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
             "-keyout", str(ca_key), "-out", str(ca_crt), "-days", "2",
-            "-subj", "/CN=VPP-Lab-Ephemeral-CA",
+            "-config", str(ca_cfg), "-extensions", "v3_ca",
         ],
         check=True,
         capture_output=True,
@@ -175,8 +194,46 @@ class MockJiraState:
             )
 
 
+def _extract_jql_projects(jql: str) -> Optional[set[str]]:
+    """Parse ``project IN (...)`` from JQL in strict O(N) time without backtracking regexes."""
+    upper = jql.upper()
+    n = len(upper)
+    pos = 0
+    while pos < n:
+        idx = upper.find("PROJECT", pos)
+        if idx < 0:
+            return None
+        if idx > 0 and (upper[idx - 1].isalnum() or upper[idx - 1] == "_"):
+            pos = idx + 7
+            continue
+        cursor = idx + 7
+        if cursor >= n or not upper[cursor].isspace():
+            pos = cursor
+            continue
+        while cursor < n and upper[cursor].isspace():
+            cursor += 1
+        if not upper.startswith("IN", cursor):
+            pos = cursor
+            continue
+        cursor += 2
+        if cursor < n and (upper[cursor].isalnum() or upper[cursor] == "_"):
+            pos = cursor
+            continue
+        while cursor < n and upper[cursor].isspace():
+            cursor += 1
+        if cursor >= n or upper[cursor] != "(":
+            pos = cursor
+            continue
+        close_idx = jql.find(")", cursor + 1)
+        if close_idx < 0:
+            return None
+        inner = jql[cursor + 1 : close_idx]
+        parsed = {p.strip().strip('"').strip("'").upper() for p in inner.split(",") if p.strip()}
+        return parsed if parsed else None
+    return None
+
+
 def _make_handler(state: MockJiraState) -> type[BaseHTTPRequestHandler]:
-    _proj_in_re = re.compile(r"project\s+IN\s*\(([^)]+)\)", re.IGNORECASE)
 
     class _MockJiraHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -371,12 +428,7 @@ def _make_handler(state: MockJiraState) -> type[BaseHTTPRequestHandler]:
 
             if req_path == "/rest/api/3/search/jql":
                 jql = str(body.get("jql") or "")
-                m = _proj_in_re.search(jql)
-                wanted_projects = (
-                    {p.strip().strip('"').strip("'").upper() for p in m.group(1).split(",") if p.strip()}
-                    if m
-                    else None
-                )
+                wanted_projects = _extract_jql_projects(jql)
                 req_props = set(body.get("properties") or [])
                 matched: List[Dict[str, Any]] = []
                 with state.lock:
@@ -544,7 +596,8 @@ class MockJiraServer:
     def start(self) -> "MockJiraServer":
         handler_cls = _make_handler(self.state)
         httpd = ThreadingHTTPServer((self.host, self.port), handler_cls)
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(certfile=str(self.server_cert_path), keyfile=str(self.server_key_path))
         httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
         self._httpd = httpd
