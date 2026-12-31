@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.3.0-rc1] - 2026-12-30 Zero-Friction Stateless Jira Handoff, Six GUI Workflow Overlays & Auditor/Executive Packet
+## [2.3.0] - 2026-12-30 Zero-Friction Stateless Jira Handoff, Six GUI Workflow Overlays & Auditor/Executive Packet
 
 ### Added
 
@@ -774,8 +774,8 @@ Incident Response, forensics, and compliance teams can now rely on the RunManife
 - Fixed downstream scoring/reporting usage of asset identity to avoid relying on finding-level IDs.
 - Resolved various unused import and unused variable issues in parser modules.
 
-[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.3.0-rc1...HEAD
-[2.3.0-rc1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.1...v2.3.0-rc1
+[Unreleased]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.2...v2.2.0
 [2.1.2]: https://github.com/NullEgress/VulnParse-Pin/compare/v2.1.1...v2.1.2
